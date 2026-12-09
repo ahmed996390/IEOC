@@ -7228,100 +7228,139 @@ async function handleShareManifestWhatsApp() {
       }
     });
 
-    generateQrLabelsBtn.addEventListener('click', () => {
-      const selectedItemsList = getSelectedItemsList();
-      if (selectedItemsList.length === 0) {
+    // Use the Excel export's image generators for the browser preview and printout.
+    generateQrLabelsBtn.addEventListener('click', async () => {
+      const items = getSelectedItemsList();
+      if (!items.length) {
         alert("Your cart is empty. Please add items first.");
         return;
       }
 
-      const eligibleItems = selectedItemsList;
+      const originalText = generateQrLabelsBtn.innerHTML;
+      generateQrLabelsBtn.disabled = true;
+      generateQrLabelsBtn.innerHTML = '⏳ Generating...';
 
-      qrLabelsContainer.innerHTML = '';
+      try {
+        const sheets = document.createDocumentFragment();
+        let sheet;
 
-      eligibleItems.forEach((item, index) => {
-        const sapValue = (item.isWriteOff ? (item.sapCode || item.material) : item.sapCode) || 'NO-SAP';
-        const descValue = item.description || 'No Description';
-        const snValue = item.sn || 'N/A';
-        const partNoValue = getItemPartNo(item) || '-';
-        const plantValue = item.plant || '-';
-        const storageLocValue = item.storageLocation || item.location || '-';
-        const tabNameValue = item.isPtb ? 'Petrobel' : String(item._tabName || 'IEOC').trim();
+        function labelImage(src, alt, x, width) {
+          const image = document.createElement('img');
+          image.src = src;
+          image.alt = alt;
+          image.style.cssText = `
+            position:absolute;left:${x / 816 * 100}%;top:${3 / 312 * 100}%;
+            width:${width / 816 * 100}%;height:${266 / 312 * 100}%;
+            max-width:none;object-fit:fill;display:block;
+          `;
+          return image;
+        }
 
+        for (let i = 0; i < items.length; i++) {
+          if (i % 4 === 0) {
+            sheet = document.createElement('section');
+            sheet.className = 'qr-excel-print-sheet';
+            sheet.style.cssText = 'background:#fff;width:100%;';
+            sheets.appendChild(sheet);
+          }
 
-        const rowEl = document.createElement('div');
-        rowEl.className = 'qr-label-row';
+          const item = items[i];
+          const sapValue = (item.isWriteOff ? (item.sapCode || item.material) : item.sapCode) || 'NO-SAP';
+          const descValue = item.description || 'No Description';
+          const snValue = item.sn || 'N/A';
+          const partNoValue = getItemPartNo(item) || '-';
+          const plantValue = item.plant || '-';
+          const storageLocValue = item.storageLocation || item.location || '-';
+          const tabNameValue = item.isPtb ? 'Petrobel' : String(item._tabName || 'IEOC').trim();
+          const tabLower = String(item._tabName || '').toLowerCase();
+          const isSapStockItem = !item.isPtb && (Boolean(item.isSapStock) || tabLower.includes('sap stock'));
+          const isWriteOffItem = !item.isPtb && (Boolean(item.isWriteOff) || tabLower.includes('write off'));
+          const isIeocStockOrWriteOff = !item.isPtb && (
+            isSapStockItem || isWriteOffItem || tabLower.includes('stock') || tabLower.includes('write off')
+          );
 
-        const qrBoxId = `qr-code-target-${index}`;
-        rowEl.innerHTML = `
-          <div class="qr-photo-cell" style="flex-direction: column; justify-content: space-between; padding: 6px 8px;">
-            <div class="qr-label-top" style="min-height: 186px; padding-left: 20px; padding-right: 20px;">
-              <span class="qr-sap-rotated" style="left: -18px; font-size: 0.85rem;">${escapeHtml(sapValue)}</span>
-              <div id="${qrBoxId}" class="qr-code-box">
-                
-              </div>
-              <span class="qr-tab-rotated" style="right: -18px; font-size: 0.8rem;">${escapeHtml(tabNameValue)}</span>
-            </div>
-            <div style="width: 100%; display: flex; justify-content: space-between; font-size: 0.68rem; font-weight: 800; color: #0f172a; margin-top: 3px;">
-              <span>Plant: ${escapeHtml(plantValue)}</span>
-              <span>Storage Loc: ${escapeHtml(storageLocValue)}</span>
-            </div>
-            <div style="width: 100%; border-top: 1px dashed #64748b; padding-top: 3px; margin-top: 2px; display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 0.68rem; font-weight: 800; color: #0f172a;">
-              <span style="flex: 1; text-align: left; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">${escapeHtml(descValue)}</span>
-              <span style="white-space: nowrap;">SN: ${escapeHtml(snValue)}</span>
-            </div>
-          </div>
-          <div class="qr-label-card">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.45rem; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 0.45rem;">
-              <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
-                <span style="background: ${item.isPtb ? '#dbeafe' : '#ffedd5'}; color: ${item.isPtb ? '#1e40af' : '#9a3412'}; border: 1px solid ${item.isPtb ? '#1d4ed8' : '#ea580c'}; border-radius: 6px; padding: 2px 8px; font-size: 0.72rem; font-weight: 800; text-transform: uppercase;">${escapeHtml(tabNameValue)}</span>
-                ${(!item.isPtb && (Boolean(item.isSapStock) || Boolean(item.isWriteOff) || String(item._tabName || '').toLowerCase().includes('sap stock') || String(item._tabName || '').toLowerCase().includes('write off')))
-                  ? `<span style="background: linear-gradient(135deg, #0057b8, #00b4d8); color: #ffffff; border: 1px solid #7dd3fc; border-radius: 6px; padding: 2px 9px; font-size: 0.75rem; font-weight: 900; letter-spacing: 0.05em;">SAP</span>`
-                  : ''}
-                ${item.isPtb
-                  ? `<span style="background: linear-gradient(135deg, #0f294a, #1d4ed8); color: #ffffff; border: 1px solid #93c5fd; border-radius: 6px; padding: 2px 8px; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.03em;">🔥 PETROBEL</span>`
-                  : ''}
-              </div>
-              <div style="display: flex; align-items: center; gap: 0.45rem;">
-                <span style="font-family: monospace; font-size: 0.92rem; font-weight: 800; color: #0f172a;">SAP: ${escapeHtml(sapValue)}</span>
-                <img src="${ENI_LOGO_URL}" alt="Eni" style="width: 28px; height: 28px; object-fit: contain; background: #ffffff; border: 1.2px solid #fbbf24; border-radius: 6px; padding: 2.5px;">
-              </div>
-            </div>
-            <div style="position: relative; flex: 1; display: flex; flex-direction: column; justify-content: flex-start; padding: 0.35rem 0; overflow: visible;">
-              <div style="position: relative; z-index: 1; font-size: 0.68rem; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px;">Description</div>
-              <div class="qr-label-desc" style="position: relative; z-index: 1; font-size: 0.85rem; line-height: 1.35;">${escapeHtml(descValue)}</div>
-              <div style="position: relative; display: flex; align-items: center; gap: 18px; margin-top: 6px; opacity: 0.30; pointer-events: none; z-index: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-                ${item.isPtb ? `<img src="${ATTACHED_PETROBEL_LOGO_DATA_URL}" alt="Petrobel" style="height: 72px; width: auto; object-fit: contain;">` : ''}
-                <img src="${ATTACHED_ENI_LOGO_DATA_URL}" alt="eni" style="height: 72px; width: auto; object-fit: contain;">
-              </div>
-            </div>
-            <div style="position: relative; overflow: hidden; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0.45rem 0.65rem;">
-              <div style="position: relative; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem 0.75rem; font-size: 0.75rem; font-weight: 700; color: #0f172a;">
-                <div><span style="color: #64748b; font-size: 0.66rem; display: block;">PLANT</span>${escapeHtml(plantValue)}</div>
-                <div><span style="color: #64748b; font-size: 0.66rem; display: block;">STORAGE LOC</span>${escapeHtml(storageLocValue)}</div>
-                <div><span style="color: #64748b; font-size: 0.66rem; display: block;">SN</span>${escapeHtml(snValue)}</div>
-                <div><span style="color: #64748b; font-size: 0.66rem; display: block;">PART NUMBER</span>${escapeHtml(partNoValue)}</div>
-              </div>
-            </div>
-          </div>
-        `;
+          const qrImage = await createQrPhotoOnlyDataUrl({
+            qrValue: getQrEncodedValue(item),
+            sapText: sapValue,
+            descText: descValue,
+            plantText: plantValue,
+            storageLocText: storageLocValue,
+            snText: snValue,
+            partNoText: partNoValue,
+            sourceText: tabNameValue
+          });
+          const cardImage = await createInfoCardDataUrl({
+            sourceLabel: tabNameValue,
+            isPtb: Boolean(item.isPtb),
+            isSapStock: isSapStockItem,
+            isWriteOff: isWriteOffItem,
+            isIeocStockOrWriteOff,
+            sapValue, descValue, plantValue, storageLocValue, snValue, partNoValue
+          });
 
-        qrLabelsContainer.appendChild(rowEl);
+          const row = document.createElement('div');
+          // Same 816 px worksheet width and 272 px row + 40 px cut spacer.
+          row.style.cssText = 'position:relative;width:100%;aspect-ratio:816 / 312;';
+          row.append(labelImage(qrImage, `QR label: ${sapValue}`, 3, 266),
+                     labelImage(cardImage, `Item details: ${sapValue}`, 275, 538));
+          sheet.appendChild(row);
+        }
 
-        renderSafeQrCode(document.getElementById(qrBoxId), {
-          qrValue: getQrEncodedValue(item),
-          sapText: sapValue,
-          descText: descValue,
-          plantText: plantValue,
-          storageLocText: storageLocValue,
-          snText: snValue,
-          partNoText: partNoValue,
-          sourceText: tabNameValue
-        }, 184);
-      });
-
-      qrModal.classList.add('active');
+        const printButton = qrModal.querySelector('button[onclick="window.print()"]');
+        printButton.onclick = printQrExcelPreview;
+        qrLabelsContainer.style.gap = '12px';
+        qrLabelsContainer.replaceChildren(sheets);
+        qrModal.classList.add('active');
+      } catch (err) {
+        alert('Failed to generate QR labels: ' + err.message);
+      } finally {
+        generateQrLabelsBtn.innerHTML = originalText;
+        generateQrLabelsBtn.disabled = false;
+      }
     });
+
+    async function printQrExcelPreview(event) {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        document.getElementById('qr-excel-print-frame')?.remove();
+        const frame = document.createElement('iframe');
+        frame.id = 'qr-excel-print-frame';
+        frame.title = 'QR label print pages';
+        frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;';
+        document.body.appendChild(frame);
+
+        const printDoc = frame.contentDocument;
+        const style = printDoc.createElement('style');
+        style.textContent = `
+          @page { size:A4 portrait; margin:0.15in; }
+          html, body { margin:0; padding:0; }
+          .qr-excel-print-sheet {
+            width:188mm !important;
+            break-inside:avoid;
+            page-break-inside:avoid;
+            print-color-adjust:exact;
+            -webkit-print-color-adjust:exact;
+          }
+          .qr-excel-print-sheet:not(:last-child) {
+            break-after:page;
+            page-break-after:always;
+          }
+        `;
+        printDoc.head.appendChild(style);
+        for (const sheet of qrLabelsContainer.children) {
+          printDoc.body.appendChild(printDoc.importNode(sheet, true));
+        }
+        await Promise.all(Array.from(printDoc.images, image => image.decode()));
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+      } catch (err) {
+        alert('Failed to print QR labels: ' + err.message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
 
     closeQrModal.addEventListener('click', () => qrModal.classList.remove('active'));
     qrModal.addEventListener('click', (e) => {
