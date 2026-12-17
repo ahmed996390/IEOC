@@ -795,18 +795,24 @@
           Paste the File ID or share link of a Google Sheet / Excel file set to <b>Anyone with the link can view</b>.
         </p>
         <label for="sheetFileIdInput" style="font-size: 0.82rem; font-weight: 600; color: var(--text-main);">
-          write the ID
+          Paste Google Drive / Sheets Link
         </label>
         <input
           type="text"
           id="sheetFileIdInput"
-          placeholder="Paste Here..."
+          placeholder="Paste full link (docs.google.com or drive.usercontent.google.com)..."
           autocomplete="off"
           style="width: 100%; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1px solid var(--border); background-color: var(--bg-color); color: var(--text-main); font-size: 0.88rem; outline: none;"
         >
-        <button type="button" id="loadSheetBtn" class="log-btn" style="max-width: 100%;">
-          ⬇️ Load
-        </button>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <button type="button" id="loadSheetBtn" class="log-btn" style="flex:1 1 150px; max-width:100%;">
+            ⬇️ Load Excel from Link
+          </button>
+          <a id="directDownloadExcelLink" href="#" target="_blank" rel="noopener" class="custom-file-upload" style="flex:1 1 150px; max-width:100%; display:none; text-decoration:none; border-style:solid; padding:0.65rem 0.9rem; font-size:0.84rem;">
+            📥 Save .xlsx File
+          </a>
+        </div>
+        <div id="sheetDebugInfo" style="display:none; font-size:0.74rem; color:var(--text-muted); background:rgba(15,23,42,0.75); border:1px solid var(--border); border-radius:8px; padding:0.5rem 0.65rem; word-break:break-word; white-space:pre-line;"></div>
       </div>
 
       <button id="clearDataBtn" class="danger-btn">
@@ -972,6 +978,27 @@
       `;
     }
 
+    // Allow dragging & dropping a downloaded .xlsx/.xls straight onto the upload button
+    const uploadLabel = document.querySelector('label[for="excelFileInput"]');
+    if (uploadLabel) {
+      ['dragenter', 'dragover'].forEach(evt => uploadLabel.addEventListener(evt, e => {
+        e.preventDefault(); e.stopPropagation();
+        uploadLabel.style.backgroundColor = 'rgba(56, 189, 248, 0.22)';
+      }));
+      ['dragleave', 'drop'].forEach(evt => uploadLabel.addEventListener(evt, e => {
+        e.preventDefault(); e.stopPropagation();
+        uploadLabel.style.backgroundColor = '';
+      }));
+      uploadLabel.addEventListener('drop', e => {
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!f) return;
+        if (items.length > 0 && !confirm(`Loading "${f.name}" will overwrite your currently loaded inventory (${items.length} items). Continue?`)) return;
+        const r = new FileReader();
+        r.onload = ev => { try { applyWorkbookBuffer(ev.target.result, f.name); } catch (err) { alert('Error reading Excel file: ' + err.message); } };
+        r.readAsArrayBuffer(f);
+      });
+    }
+
     fileInput.addEventListener('change', function(e) {
       const file = e.target.files[0];
       if (!file) return;
@@ -1059,17 +1086,18 @@
       const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: true });
       if (!rows || rows.length === 0) return [];
 
+      const HDR_KEYS = ['sn', 's/n', 'serial', 'id', 'description', 'desc', 'swl', 'cert', 'certificate', 'date of certificate', 'next exam', 'location'];
       let headerRowIdx = 0;
-      for (let r = 0; r < Math.min(rows.length, 10); r++) {
+      let bestScore = -1;
+      for (let r = 0; r < Math.min(rows.length, 15); r++) {
         const rowNorm = rows[r].map(normalizeHeader);
-        if (
-          rowNorm.includes('sn') ||
-          rowNorm.includes('id') ||
-          rowNorm.includes('description') ||
-          rowNorm.some(h => h.includes('swl'))
-        ) {
+        let score = 0;
+        HDR_KEYS.forEach(k => {
+          if (rowNorm.some(h => h === k || (k.length >= 3 && h.includes(k)))) score++;
+        });
+        if (score > bestScore) {
+          bestScore = score;
           headerRowIdx = r;
-          break;
         }
       }
 
@@ -1730,7 +1758,7 @@
     }
 
     // CORS-free JSONP loader using Google Visualization API (works for "Anyone with the link" Google Sheets, even from file://)
-    function loadGvizSheetJsonp(fileId, sheetName) {
+    function loadGvizSheetJsonp(fileId, sheetName, headersParam) {
       return new Promise((resolve, reject) => {
         const cbName = '__gvizCb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
         const script = document.createElement('script');
@@ -1742,12 +1770,14 @@
           try { delete window[cbName]; } catch (_) { window[cbName] = undefined; }
           script.remove();
         };
-        const timer = setTimeout(() => { cleanup(); reject(new Error('Request timed out for tab: ' + sheetName)); }, 12000);
+        const timer = setTimeout(() => { cleanup(); reject(new Error('Request timed out for tab: ' + sheetName)); }, 15000);
 
         window[cbName] = (resp) => {
           cleanup();
           if (!resp || resp.status === 'error' || !resp.table) {
-            const msg = resp && resp.errors && resp.errors[0] ? resp.errors[0].detailed_message || resp.errors[0].message : 'Tab not found or sheet not public';
+            const msg = resp && resp.errors && resp.errors[0]
+              ? (resp.errors[0].detailed_message || resp.errors[0].message)
+              : 'Tab not found or sheet not shared as Anyone with the link.';
             reject(new Error(msg));
             return;
           }
@@ -1756,85 +1786,157 @@
 
         script.onerror = () => {
           cleanup();
-          reject(new Error('Network error or sheet is not shared as "Anyone with the link can view".'));
+          reject(new Error('Could not reach Google Sheets GViz endpoint. Make sure the file is shared as "Anyone with the link → Viewer".'));
         };
 
         const q = encodeURIComponent(sheetName);
-        script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/gviz/tq?sheet=${q}&headers=1&tqx=out:json;responseHandler:${cbName}`;
+        const hp = headersParam !== undefined ? `&headers=${headersParam}` : '';
+        script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/gviz/tq?sheet=${q}${hp}&tqx=out:json;responseHandler:${cbName}`;
         document.head.appendChild(script);
       });
     }
 
+    function formatGvizCell(cell) {
+      if (!cell) return '';
+      if (cell.f !== undefined && cell.f !== null && String(cell.f).trim() !== '') {
+        return String(cell.f).trim();
+      }
+      const v = cell.v;
+      if (v === undefined || v === null) return '';
+      if (typeof v === 'string') {
+        const dm = v.match(/^Date\((\d+),(\d+),(\d+)/);
+        if (dm) {
+          const dd = String(Number(dm[3])).padStart(2, '0');
+          const mm = String(Number(dm[2]) + 1).padStart(2, '0');
+          return `${dd}-${mm}-${dm[1]}`;
+        }
+      }
+      return v;
+    }
+
     function gvizTableToAoa(table) {
       const cols = table.cols || [];
-      const headerRow = cols.map(c => (c && (c.label || c.id)) || '');
-      const dataRows = (table.rows || []).map(r => (r.c || []).map(cell => {
-        if (!cell) return '';
-        if (cell.f !== undefined && cell.f !== null && cell.f !== '') return cell.f;
-        return cell.v !== undefined && cell.v !== null ? cell.v : '';
-      }));
-      return [headerRow, ...dataRows];
+      const rows = (table.rows || []).map(r => (r.c || []).map(formatGvizCell));
+      // Combine cols[].label with rows so headers inferred by GViz are never lost
+      const labelRow = cols.map(c => (c && c.label ? String(c.label).trim() : ''));
+      const nonEmptyLabels = labelRow.filter(Boolean).length;
+      if (nonEmptyLabels > 0) {
+        return [labelRow, ...rows];
+      }
+      return rows;
+    }
+
+    function tableSignature(aoa) {
+      return JSON.stringify(aoa.slice(0, 5));
     }
 
     async function fetchSharedGoogleSheetViaJsonp(fileId) {
       const wb = XLSX.utils.book_new();
       const candidates = [
-        ['Wire slings', 'Wire Slings', 'wire slings'],
-        ['Webbing slings', 'Webbing Slings', 'webbing slings']
+        { target: 'Wire slings', names: ['Wire slings', 'Wire Slings', 'WIRE SLINGS', 'wire slings'] },
+        { target: 'Webbing slings', names: ['Webbing slings', 'Webbing Slings', 'WEBBING SLINGS', 'webbing slings'] }
       ];
       let loadedTabs = 0;
+      const seenSigs = new Set();
+      let firstError = null;
 
-      for (const names of candidates) {
-        let table = null;
-        let usedName = names[0];
-        for (const name of names) {
+      for (const group of candidates) {
+        for (const name of group.names) {
           try {
-            const t = await loadGvizSheetJsonp(fileId, name);
-            if (t && Array.isArray(t.rows) && t.rows.length > 0) {
-              table = t;
-              usedName = name;
-              break;
-            }
-          } catch (_) {}
-        }
-        if (table) {
-          const aoa = gvizTableToAoa(table);
-          const ws = XLSX.utils.aoa_to_sheet(aoa);
-          XLSX.utils.book_append_sheet(wb, ws, usedName);
-          loadedTabs++;
+            const table = await loadGvizSheetJsonp(fileId, name, 1);
+            const aoa = gvizTableToAoa(table);
+            if (!aoa || aoa.length === 0) continue;
+            // GViz silently falls back to the 1st tab when a tab name doesn't match; skip exact duplicates
+            const sig = tableSignature(aoa);
+            if (seenSigs.has(sig)) continue;
+            seenSigs.add(sig);
+            const ws = XLSX.utils.aoa_to_sheet(aoa);
+            XLSX.utils.book_append_sheet(wb, ws, group.target);
+            loadedTabs++;
+            break;
+          } catch (err) {
+            if (!firstError) firstError = err;
+          }
         }
       }
 
       if (loadedTabs === 0) {
-        throw new Error('Could not read "Wire slings" or "Webbing slings" tabs via Google Sheets. Make sure this is a native Google Sheet (not a raw uploaded .xlsx) shared as "Anyone with the link can view".');
+        // Fallback: try reading the active/first tab directly (in case tab names differ)
+        const table = await loadGvizSheetJsonp(fileId, '', 1);
+        const aoa = gvizTableToAoa(table);
+        if (aoa && aoa.length > 0) {
+          const ws = XLSX.utils.aoa_to_sheet(aoa);
+          XLSX.utils.book_append_sheet(wb, ws, 'Wire slings');
+          loadedTabs = 1;
+        }
       }
 
+      if (loadedTabs === 0) {
+        throw firstError || new Error('No rows found. Confirm the file is a native Google Sheet shared as "Anyone with the link → Viewer" with "Wire slings" and/or "Webbing slings" tabs.');
+      }
+
+      const dbg = document.getElementById('sheetDebugInfo');
+      if (dbg) {
+        const lines = wb.SheetNames.map(sn => {
+          const shRows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' });
+          const hdrPreview = (shRows[0] || []).filter(Boolean).join(' | ') || '(empty row 1)';
+          return `${sn}: ${shRows.length} rows — headers: ${hdrPreview}`;
+        });
+        dbg.textContent = lines.join('\n');
+        dbg.style.display = 'block';
+      }
       const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
       return { buffer: wbout, displayName: `Google_Sheet_${fileId.slice(0, 8)}.xlsx` };
     }
 
-    async function fetchSharedGoogleSheet(fileId) {
-      // 1st choice: CORS-free JSONP (works everywhere including file:// and Canvas)
-      try {
-        return await fetchSharedGoogleSheetViaJsonp(fileId);
-      } catch (jsonpErr) {
-        // 2nd choice: direct export fetch (works when served with permissive headers)
-        const urls = [
-          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
-          `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`
-        ];
-        for (const url of urls) {
-          try {
-            const resp = await fetch(url);
-            if (!resp.ok) continue;
-            const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            if (ct.includes('text/html')) continue;
-            const buffer = await resp.arrayBuffer();
-            return { buffer, displayName: `Google_Sheet_${fileId.slice(0, 8)}.xlsx` };
-          } catch (_) {}
-        }
-        throw jsonpErr;
+    function buildDirectDownloadUrl(rawInput, fileId) {
+      const trimmed = String(rawInput || '').trim();
+      if (/^https:\/\/drive\.usercontent\.google\.com\/download\?/i.test(trimmed)) {
+        return trimmed;
       }
+      return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+    }
+
+    function updateDirectDownloadLink(url) {
+      const link = document.getElementById('directDownloadExcelLink');
+      if (!link) return;
+      if (url) {
+        link.href = url;
+        link.style.display = 'inline-flex';
+      } else {
+        link.style.display = 'none';
+      }
+    }
+
+    async function fetchSharedGoogleSheet(fileId, rawInput) {
+      const directUrl = buildDirectDownloadUrl(rawInput, fileId);
+      updateDirectDownloadLink(directUrl);
+
+      const exportUrls = [
+        directUrl,
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`
+      ];
+
+      // 1st choice: download the real .xlsx bytes directly into the app
+      for (const url of exportUrls) {
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) continue;
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) continue;
+          const buffer = await resp.arrayBuffer();
+          return { buffer, displayName: `Google_Drive_${fileId.slice(0, 8)}.xlsx` };
+        } catch (_) {}
+      }
+
+      // Google blocks cross-origin fetch() of raw .xlsx files via CORS.
+      // Rather than loading partial/broken rows via GViz, open the real .xlsx download directly.
+      window.open(directUrl, '_blank', 'noopener');
+      throw new Error(
+        'Browser security (CORS) prevents auto-reading the downloaded file from Google Drive. ' +
+        'The real .xlsx file download has started — once it finishes, select or drag it into "Load / Overwrite Excel File (.xlsx)" above so all columns, dates, and certificate links load completely.'
+      );
     }
 
     async function executeSharedSheetLoad() {
@@ -1855,7 +1957,8 @@
       loadSheetBtn.disabled = true;
 
       try {
-        const { buffer, displayName } = await fetchSharedGoogleSheet(fileId);
+        const rawInput = sheetFileIdInput ? sheetFileIdInput.value.trim() : '';
+        const { buffer, displayName } = await fetchSharedGoogleSheet(fileId, rawInput);
         const loaded = applyWorkbookBuffer(buffer, displayName);
         if (loaded && sheetFileIdInput) {
           sheetFileIdInput.value = '';
@@ -1869,6 +1972,10 @@
     }
 
     if (loadSheetBtn && sheetFileIdInput) {
+      sheetFileIdInput.addEventListener('input', () => {
+        const fid = extractSheetFileId(sheetFileIdInput.value);
+        updateDirectDownloadLink(fid ? buildDirectDownloadUrl(sheetFileIdInput.value, fid) : '');
+      });
       loadSheetBtn.addEventListener('click', executeSharedSheetLoad);
       sheetFileIdInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
