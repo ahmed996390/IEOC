@@ -1557,22 +1557,71 @@
       });
 
       const starBtn = card.querySelector('.card-star-btn');
+      // Prevent focus theft so the mobile keyboard stays open while searching
       starBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
       });
+      starBtn.addEventListener('touchstart', (e) => {
+        e.stopPropagation();
+      }, { passive: true });
       starBtn.addEventListener('click', (e) => {
         e.stopPropagation();
+        const hadSearchFocus = (document.activeElement === searchInput);
         toggleMark(item._key);
+        if (hadSearchFocus || (currentTab === 1 && searchInput.value.trim().length > 0)) {
+          searchInput.focus({ preventScroll: true });
+        }
       });
 
       return card;
     }
 
-    function updateMarkedBadgesInPlace(containerEl) {
+    function renderGrid(data, containerEl, emptyMessage, renderLimit, onLoadMore) {
+      containerEl.innerHTML = '';
+      if (!data || data.length === 0) {
+        containerEl.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 2rem;">${emptyMessage}</div>`;
+        return;
+      }
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const todayTime = today.getTime();
+      const thirtyDaysTime = todayTime + (30 * 24 * 60 * 60 * 1000);
+
+      const visibleSlice = data.slice(0, renderLimit);
+      const fragment = document.createDocumentFragment();
+
+      visibleSlice.forEach(item => {
+        fragment.appendChild(createCardElement(item, todayTime, thirtyDaysTime));
+      });
+
+      if (data.length > renderLimit) {
+        const remaining = data.length - renderLimit;
+        const nextBatch = Math.min(BATCH_SIZE, remaining);
+
+        const loadMoreWrapper = document.createElement('div');
+        loadMoreWrapper.className = 'load-more-container';
+        loadMoreWrapper.innerHTML = `
+          <div style="font-size: 0.82rem; color: var(--text-muted);">
+            Showing <b>${visibleSlice.length}</b> of <b>${data.length}</b> items
+          </div>
+          <button type="button" class="load-more-btn">
+            ⬇️ View More (+${nextBatch} of ${remaining} remaining)
+          </button>
+        `;
+
+        loadMoreWrapper.querySelector('.load-more-btn').addEventListener('click', onLoadMore);
+        fragment.appendChild(loadMoreWrapper);
+      }
+
+      containerEl.appendChild(fragment);
+    }
+
+    function syncMarkedCardStyles(containerEl) {
       if (!containerEl) return;
       containerEl.querySelectorAll('.card-star-btn').forEach(btn => {
-        const btnKey = btn.getAttribute('data-key');
-        const idx = markedItems.indexOf(btnKey);
+        const key = btn.getAttribute('data-key');
+        const idx = markedItems.indexOf(key);
         const cardEl = btn.closest('.card');
         if (idx > -1) {
           btn.textContent = String(idx + 1);
@@ -1580,6 +1629,706 @@
         } else {
           btn.textContent = '☆';
           if (cardEl) cardEl.classList.remove('marked');
+        }
+      });
+    }
+
+    function toggleMark(key) {
+      const index = markedItems.indexOf(key);
+      if (index > -1) {
+        markedItems.splice(index, 1);
+      } else {
+        markedItems.push(key);
+      }
+      saveMarkedToStorage();
+      updateMarkButtonState();
+      // Update cards in place on Tab 1 so focus, scroll position, and mobile keyboard stay intact
+      if (currentTab === 1) syncMarkedCardStyles(gridInventory);
+      if (currentTab === 2) renderMarkedTab(false);
+    }
+
+    function renderMarkedTab(resetLimit = false) {
+      if (resetLimit) markedRenderLimit = BATCH_SIZE;
+      const selected = getMarkedItemObjects();
+      renderGrid(
+        selected,
+        gridMarked,
+        'No marked items yet. Tap the star button on any item in the Inventory tab to mark it.',
+        markedRenderLimit,
+        () => {
+          markedRenderLimit += BATCH_SIZE;
+          renderMarkedTab(false);
+        }
+      );
+    }
+
+    function openModal(item) {
+      activeModalItem = item;
+      modalId.textContent = `SN: ${item.sn || '-'} | ID: ${item.id || '-'}`;
+      modalTabBadge.textContent = item.tabName;
+      modalDesc.textContent = item.description || '-';
+
+      let certDisplayHtml = item.certificates || '-';
+      let url = item.certUrl;
+      if (!url && item.certificates && (item.certificates.startsWith('http://') || item.certificates.startsWith('https://') || item.certificates.startsWith('www.'))) {
+        url = item.certificates.startsWith('www.') ? 'https://' + item.certificates : item.certificates;
+      }
+      if (url) {
+        const cleanUrl = url.startsWith('www.') ? 'https://' + url : url;
+        certDisplayHtml = `<a href="${cleanUrl}" target="_blank" rel="noopener">🔗 ${item.certificates || cleanUrl}</a>`;
+      }
+
+      const fields = [
+        { label: 'SN', value: item.sn || '-' },
+        { label: 'ID', value: item.id || '-' },
+        { label: 'SWL (Ton)', value: item.swl || '-' },
+        { label: 'Certificates', value: certDisplayHtml },
+        { label: 'Date of Certificate', value: item.dateOfCertificate || '-' },
+        { label: 'Next Examination Date', value: item.nextExaminationDate || '-' },
+        { label: 'Current Location', value: item.currentLocation || '-', full: true }
+      ];
+
+      modalDetailsGrid.innerHTML = '';
+      fields.forEach(f => {
+        const box = document.createElement('div');
+        box.className = 'modal-detail-box';
+        if (f.full) box.style.gridColumn = '1 / -1';
+        box.innerHTML = `<label>${f.label}</label><div>${f.value}</div>`;
+        modalDetailsGrid.appendChild(box);
+      });
+
+      updateMarkButtonState();
+      modal.classList.add('active');
+    }
+
+    function updateMarkButtonState() {
+      if (!activeModalItem) return;
+      const index = markedItems.indexOf(activeModalItem._key);
+      if (index > -1) {
+        markBtn.textContent = `✓ Marked (#${index + 1}) (Click to Unmark)`;
+        markBtn.classList.add('is-marked');
+      } else {
+        markBtn.textContent = "⭐ Mark Item for Log";
+        markBtn.classList.remove('is-marked');
+      }
+    }
+
+    markBtn.addEventListener('click', () => {
+      if (!activeModalItem) return;
+      toggleMark(activeModalItem._key);
+    });
+
+    closeModal.addEventListener('click', () => modal.classList.remove('active'));
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.classList.remove('active');
+    });
+
+    function filterData(resetLimit = true) {
+      if (resetLimit) inventoryRenderLimit = BATCH_SIZE;
+
+      let term = searchInput.value.toLowerCase().trim();
+      const mode = searchMode.value;
+      const selectedTab = tabFilterSelect.value;
+
+      term = term.replace(/^#|^id\s*|^sn\s*/i, '');
+
+      let baseItems = items;
+      if (selectedTab !== 'all') {
+        baseItems = items.filter(item => item.tabCategory === selectedTab);
+      }
+
+      let filtered = [];
+
+      if (!term) {
+        filtered = baseItems;
+      } else if (mode === 'id') {
+        filtered = baseItems.filter(item =>
+          String(item.id).toLowerCase().includes(term) ||
+          String(item.sn).toLowerCase().includes(term)
+        );
+      } else if (mode === 'desc') {
+        filtered = baseItems.filter(item =>
+          String(item.description).toLowerCase().includes(term) ||
+          String(item.currentLocation).toLowerCase().includes(term) ||
+          String(item.certificates).toLowerCase().includes(term)
+        );
+      } else {
+        const exactIdMatches = baseItems.filter(item =>
+          String(item.id).toLowerCase() === term ||
+          String(item.sn).toLowerCase() === term
+        );
+        if (exactIdMatches.length > 0) {
+          filtered = exactIdMatches;
+        } else {
+          filtered = baseItems.filter(item =>
+            item._searchBlob
+              ? item._searchBlob.includes(term)
+              : (
+                  String(item.id).toLowerCase().includes(term) ||
+                  String(item.sn).toLowerCase().includes(term) ||
+                  String(item.description).toLowerCase().includes(term) ||
+                  String(item.swl).toLowerCase().includes(term) ||
+                  String(item.certificates).toLowerCase().includes(term) ||
+                  String(item.dateOfCertificate).toLowerCase().includes(term) ||
+                  String(item.nextExaminationDate).toLowerCase().includes(term) ||
+                  String(item.currentLocation).toLowerCase().includes(term)
+                )
+          );
+        }
+      }
+
+      currentFilteredItems = filtered;
+      const visibleCount = Math.min(filtered.length, inventoryRenderLimit);
+
+      if (term || selectedTab !== 'all') {
+        filterCountEl.textContent = `Showing ${visibleCount} of ${filtered.length} matching item(s) (Total: ${items.length})`;
+        markAllFilteredBtn.style.display = 'inline-block';
+        unmarkAllFilteredBtn.style.display = 'inline-block';
+      } else {
+        filterCountEl.textContent = items.length > 0 ? `Showing ${visibleCount} of ${items.length} items` : '';
+        markAllFilteredBtn.style.display = 'none';
+        unmarkAllFilteredBtn.style.display = 'none';
+      }
+
+      renderGrid(
+        filtered,
+        gridInventory,
+        'No rigging items found. Go to the "Files & Import" tab to load an Excel file with "Wire slings" or "Webbing slings" tabs.',
+        inventoryRenderLimit,
+        () => {
+          inventoryRenderLimit += BATCH_SIZE;
+          filterData(false);
+        }
+      );
+    }
+
+    searchInput.addEventListener('input', () => {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        filterData(true);
+      }, 250);
+    });
+
+    searchMode.addEventListener('change', () => filterData(true));
+    tabFilterSelect.addEventListener('change', () => filterData(true));
+
+    markAllFilteredBtn.addEventListener('click', () => {
+      if (currentFilteredItems.length === 0) return;
+      currentFilteredItems.forEach(item => {
+        if (!markedItems.includes(item._key)) {
+          markedItems.push(item._key);
+        }
+      });
+      saveMarkedToStorage();
+      filterData(false);
+    });
+
+    unmarkAllFilteredBtn.addEventListener('click', () => {
+      if (currentFilteredItems.length === 0) return;
+      currentFilteredItems.forEach(item => {
+        const index = markedItems.indexOf(item._key);
+        if (index > -1) {
+          markedItems.splice(index, 1);
+        }
+      });
+      saveMarkedToStorage();
+      filterData(false);
+    });
+
+    unmarkAllTab2Btn.addEventListener('click', () => {
+      if (markedItems.length === 0) {
+        alert('No items are currently marked.');
+        return;
+      }
+      if (confirm('Are you sure you want to unmark all items?')) {
+        markedItems = [];
+        saveMarkedToStorage();
+        renderMarkedTab(true);
+      }
+    });
+
+    function getMarkedItemObjects() {
+      const itemMap = new Map(items.map(i => [i._key, i]));
+      return markedItems.map(key => itemMap.get(key)).filter(Boolean);
+    }
+
+    function buildExportWorkbook() {
+      const selected = getMarkedItemObjects();
+      const headers = [
+        "Tab",
+        "SN",
+        "Description",
+        "SWL (Ton)",
+        "ID",
+        "Certificates",
+        "Date of Certificate",
+        "Next Examination date",
+        "Current location"
+      ];
+
+      const rows = selected.map(item => ([
+        item.tabName || "",
+        item.sn || "",
+        item.description || "",
+        item.swl || "",
+        item.id || "",
+        item.certificates || "",
+        item.dateOfCertificate || "",
+        item.nextExaminationDate || "",
+        item.currentLocation || ""
+      ]));
+
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+
+      const cellBorder = {
+        top: { style: "thin", color: { rgb: "000000" } },
+        bottom: { style: "thin", color: { rgb: "000000" } },
+        left: { style: "thin", color: { rgb: "000000" } },
+        right: { style: "thin", color: { rgb: "000000" } }
+      };
+
+      const headerStyle = {
+        fill: { patternType: "solid", fgColor: { rgb: "FACC15" } },
+        font: { bold: true, color: { rgb: "000000" }, sz: 11 },
+        alignment: { horizontal: "center", vertical: "center", wrapText: true },
+        border: cellBorder
+      };
+
+      const bodyStyle = {
+        alignment: { horizontal: "center", vertical: "center", wrapText: true },
+        border: cellBorder
+      };
+
+      const linkStyle = {
+        font: { color: { rgb: "0563C1" }, underline: true },
+        alignment: { horizontal: "center", vertical: "center", wrapText: true },
+        border: cellBorder
+      };
+
+      const certColIndex = headers.indexOf("Certificates");
+      const range = XLSX.utils.decode_range(ws['!ref']);
+      const colWidths = [];
+
+      for (let C = range.s.c; C <= range.e.c; ++C) {
+        let maxWidth = 14;
+        for (let R = range.s.r; R <= range.e.r; ++R) {
+          const cellRef = XLSX.utils.encode_cell({ c: C, r: R });
+          if (!ws[cellRef]) {
+            ws[cellRef] = { t: "s", v: "" };
+          }
+
+          if (R === 0) {
+            ws[cellRef].s = headerStyle;
+          } else {
+            ws[cellRef].s = bodyStyle;
+
+            // Attach working hyperlink to the Certificates column
+            if (C === certColIndex) {
+              const item = selected[R - 1];
+              let url = item ? item.certUrl : "";
+              if (!url && item && item.certificates && /^(https?:\/\/|www\.)/i.test(item.certificates)) {
+                url = item.certificates;
+              }
+              if (url) {
+                const cleanUrl = /^www\./i.test(url) ? "https://" + url : url;
+                ws[cellRef].l = { Target: cleanUrl, Tooltip: "Open Certificate" };
+                ws[cellRef].s = linkStyle;
+              }
+            }
+          }
+
+          const valStr = String(ws[cellRef].v || "");
+          maxWidth = Math.max(maxWidth, Math.min(valStr.length + 4, 48));
+        }
+        colWidths.push({ wch: maxWidth });
+      }
+
+      ws['!cols'] = colWidths;
+      ws['!rows'] = [{ hpt: 28 }];
+
+      XLSX.utils.book_append_sheet(wb, ws, "Marked Rigging Log");
+      return wb;
+    }
+
+    function generateFormattedTextTable() {
+      const selected = getMarkedItemObjects();
+      let textLines = ["*Rigging Inventory Marked Log* 📋\n"];
+      selected.forEach((item, index) => {
+        textLines.push(
+          `${index + 1}. SN: *${item.sn || 'N/A'}* | ID: *${item.id || 'N/A'}* | ${item.description || 'N/A'} | SWL (Ton): ${item.swl || 'N/A'} | Cert: ${item.certificates || 'N/A'} | Cert Date: ${item.dateOfCertificate || 'N/A'} | Next Exam: ${item.nextExaminationDate || 'N/A'} | Location: ${item.currentLocation || 'N/A'}`
+        );
+      });
+      return textLines.join("\n");
+    }
+
+    // Download Excel Log Button
+    downloadLogBtn.addEventListener('click', () => {
+      if (markedItems.length === 0) {
+        alert("No items have been marked yet!");
+        return;
+      }
+
+      const wb = buildExportWorkbook();
+      const dateStr = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `Marked_Rigging_Log_${dateStr}.xlsx`);
+    });
+
+    // Open WhatsApp Choice Modal
+    whatsappShareBtn.addEventListener('click', () => {
+      if (markedItems.length === 0) {
+        alert("No items have been marked yet!");
+        return;
+      }
+      whatsappModal.classList.add('active');
+    });
+
+    closeWhatsappModal.addEventListener('click', () => whatsappModal.classList.remove('active'));
+    whatsappModal.addEventListener('click', (e) => {
+      if (e.target === whatsappModal) whatsappModal.classList.remove('active');
+    });
+
+    // Option 1: Share Clean Text via WhatsApp
+    waShareTextBtn.addEventListener('click', () => {
+      whatsappModal.classList.remove('active');
+      const finalMessage = generateFormattedTextTable();
+      const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(finalMessage)}`;
+      window.open(whatsappUrl, '_blank');
+    });
+
+    // Option 2: Share Excel File via Native Share Sheet
+    waShareFileBtn.addEventListener('click', async () => {
+      whatsappModal.classList.remove('active');
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const fileName = `Marked_Rigging_Log_${dateStr}.xlsx`;
+      const wb = buildExportWorkbook();
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      const file = new File(
+        [wbout],
+        fileName,
+        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+      );
+
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({
+            title: 'Rigging Inventory Log',
+            text: 'Here is the marked rigging inventory log file:',
+            files: [file]
+          });
+          return;
+        } catch (err) {
+          if (err.name === 'AbortError') return;
+        }
+      }
+
+      alert("Direct file sharing is not supported on this browser/device. The Excel file has been downloaded so you can attach it manually in WhatsApp!");
+      XLSX.writeFile(wb, fileName);
+    });
+
+    // Copy Text Table Button
+    copyTextBtn.addEventListener('click', () => {
+      if (markedItems.length === 0) {
+        alert("No items have been marked yet!");
+        return;
+      }
+
+      const textTable = generateFormattedTextTable().replace(/\*/g, '');
+      copyTextToClipboard(
+        textTable,
+        'Cleanly formatted table text copied to clipboard!',
+        'Failed to copy text.'
+      );
+    });
+
+    function applyWorkbookBuffer(arrayBuffer, fileName) {
+      const data = new Uint8Array(arrayBuffer);
+      const workbook = XLSX.read(data, { type: 'array', cellDates: false });
+
+      const parsed = [];
+      const importedSheetNames = [];
+
+      workbook.SheetNames.forEach(sheetName => {
+        const cleanSheet = sheetName.trim().toLowerCase();
+        if (ALLOWED_TABS.includes(cleanSheet)) {
+          importedSheetNames.push(sheetName.trim());
+          const worksheet = workbook.Sheets[sheetName];
+          const sheetItems = parseWorksheet(worksheet, sheetName.trim(), cleanSheet);
+          parsed.push(...sheetItems);
+        }
+      });
+
+      if (importedSheetNames.length === 0) {
+        alert('No "Wire slings" or "Webbing slings" tabs were found in this Excel file.');
+        return false;
+      }
+
+      items = parsed;
+      markedItems = [];
+      loadedFileName = fileName;
+      inventoryRenderLimit = BATCH_SIZE;
+      markedRenderLimit = BATCH_SIZE;
+
+      // Persist parsed items, filename, reset markedItems, and store raw Excel ArrayBuffer in IndexedDB
+      const rawCopy = arrayBuffer.slice(0);
+      Promise.all([
+        idbSet('items', items),
+        idbSet('fileName', fileName),
+        idbSet('markedItems', []),
+        idbSet('rawFile', rawCopy)
+      ]).then(([, , , rawSaved]) => {
+        hasRawFileSaved = Boolean(rawSaved);
+        updateSummaryBox(fileName);
+        updateStorageStatusText();
+      });
+
+      updateMarkedBadge();
+      updateSummaryBox(fileName);
+      updateStorageStatusText();
+      switchTab(1);
+      showStatusBanner(
+        `Successfully loaded & saved <strong>${fileName}</strong> in ${storageEngine} — Tabs: <strong>${importedSheetNames.join(', ')}</strong> (${items.length} items)`
+      );
+      return true;
+    }
+
+    // =========================================================================
+    // Load Public / "Anyone with the link" Google Sheet or Drive Excel File
+    // =========================================================================
+    try { localStorage.removeItem('rigging_google_client_id'); } catch (e) {}
+
+    const sheetFileIdInput = document.getElementById('sheetFileIdInput');
+    const loadSheetBtn = document.getElementById('loadSheetBtn');
+
+    function extractSheetFileId(rawInput) {
+      const trimmed = String(rawInput || '').trim();
+      if (!trimmed) return '';
+      const dMatch = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+      const qMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+      if (dMatch && dMatch[1]) return dMatch[1];
+      if (qMatch && qMatch[1]) return qMatch[1];
+      const cleaned = trimmed.replace(/[^a-zA-Z0-9_-]/g, '');
+      return cleaned.length >= 10 ? cleaned : '';
+    }
+
+    // CORS-free JSONP loader using Google Visualization API
+    function loadGvizSheetJsonp(fileId, sheetName, headersParam) {
+      return new Promise((resolve, reject) => {
+        const cbName = '__gvizCb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+        const script = document.createElement('script');
+        let done = false;
+        const cleanup = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          try { delete window[cbName]; } catch (_) { window[cbName] = undefined; }
+          script.remove();
+        };
+        const timer = setTimeout(() => { cleanup(); reject(new Error('Request timed out for tab: ' + sheetName)); }, 15000);
+
+        window[cbName] = (resp) => {
+          cleanup();
+          if (!resp || resp.status === 'error' || !resp.table) {
+            const msg = resp && resp.errors && resp.errors[0]
+              ? (resp.errors[0].detailed_message || resp.errors[0].message)
+              : 'Tab not found or sheet not shared as Anyone with the link.';
+            reject(new Error(msg));
+            return;
+          }
+          resolve(resp.table);
+        };
+
+        script.onerror = () => {
+          cleanup();
+          reject(new Error('Could not reach Google Sheets GViz endpoint. Make sure the file is shared as "Anyone with the link → Viewer".'));
+        };
+
+        const q = encodeURIComponent(sheetName);
+        const hp = headersParam !== undefined ? `&headers=${headersParam}` : '';
+        script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/gviz/tq?sheet=${q}${hp}&tqx=out:json;responseHandler:${cbName}`;
+        document.head.appendChild(script);
+      });
+    }
+
+    function formatGvizCell(cell) {
+      if (!cell) return '';
+      if (cell.f !== undefined && cell.f !== null && String(cell.f).trim() !== '') {
+        return String(cell.f).trim();
+      }
+      const v = cell.v;
+      if (v === undefined || v === null) return '';
+      if (typeof v === 'string') {
+        const dm = v.match(/^Date\((\d+),(\d+),(\d+)/);
+        if (dm) {
+          const dd = String(Number(dm[3])).padStart(2, '0');
+          const mm = String(Number(dm[2]) + 1).padStart(2, '0');
+          return `${dd}-${mm}-${dm[1]}`;
+        }
+      }
+      return v;
+    }
+
+    function gvizTableToAoa(table) {
+      const cols = table.cols || [];
+      const rows = (table.rows || []).map(r => (r.c || []).map(formatGvizCell));
+      const labelRow = cols.map(c => (c && c.label ? String(c.label).trim() : ''));
+      const nonEmptyLabels = labelRow.filter(Boolean).length;
+      if (nonEmptyLabels > 0) {
+        return [labelRow, ...rows];
+      }
+      return rows;
+    }
+
+    function tableSignature(aoa) {
+      return JSON.stringify(aoa.slice(0, 5));
+    }
+
+    async function fetchSharedGoogleSheetViaJsonp(fileId) {
+      const wb = XLSX.utils.book_new();
+      const candidates = [
+        { target: 'Wire slings', names: ['Wire slings', 'Wire Slings', 'WIRE SLINGS', 'wire slings'] },
+        { target: 'Webbing slings', names: ['Webbing slings', 'Webbing Slings', 'WEBBING SLINGS', 'webbing slings'] }
+      ];
+      let loadedTabs = 0;
+      const seenSigs = new Set();
+      let firstError = null;
+
+      for (const group of candidates) {
+        for (const name of group.names) {
+          try {
+            const table = await loadGvizSheetJsonp(fileId, name, 1);
+            const aoa = gvizTableToAoa(table);
+            if (!aoa || aoa.length === 0) continue;
+            const sig = tableSignature(aoa);
+            if (seenSigs.has(sig)) continue;
+            seenSigs.add(sig);
+            const ws = XLSX.utils.aoa_to_sheet(aoa);
+            XLSX.utils.book_append_sheet(wb, ws, group.target);
+            loadedTabs++;
+            break;
+          } catch (err) {
+            if (!firstError) firstError = err;
+          }
+        }
+      }
+
+      if (loadedTabs === 0) {
+        const table = await loadGvizSheetJsonp(fileId, '', 1);
+        const aoa = gvizTableToAoa(table);
+        if (aoa && aoa.length > 0) {
+          const ws = XLSX.utils.aoa_to_sheet(aoa);
+          XLSX.utils.book_append_sheet(wb, ws, 'Wire slings');
+          loadedTabs = 1;
+        }
+      }
+
+      if (loadedTabs === 0) {
+        throw firstError || new Error('No rows found. Confirm the file is a native Google Sheet shared as "Anyone with the link → Viewer" with "Wire slings" and/or "Webbing slings" tabs.');
+      }
+
+      const dbg = document.getElementById('sheetDebugInfo');
+      if (dbg) {
+        const lines = wb.SheetNames.map(sn => {
+          const shRows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' });
+          const hdrPreview = (shRows[0] || []).filter(Boolean).join(' | ') || '(empty row 1)';
+          return `${sn}: ${shRows.length} rows — headers: ${hdrPreview}`;
+        });
+        dbg.textContent = lines.join('\n');
+        dbg.style.display = 'block';
+      }
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      return { buffer: wbout, displayName: `Google_Sheet_${fileId.slice(0, 8)}.xlsx` };
+    }
+
+    function buildDirectDownloadUrl(rawInput, fileId) {
+      const trimmed = String(rawInput || '').trim();
+      if (/^https:\/\/drive\.usercontent\.google\.com\/download\?/i.test(trimmed)) {
+        return trimmed;
+      }
+      return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+    }
+
+    function updateDirectDownloadLink(url) {
+      const link = document.getElementById('directDownloadExcelLink');
+      if (!link) return;
+      if (url) {
+        link.href = url;
+        link.style.display = 'inline-flex';
+      } else {
+        link.style.display = 'none';
+      }
+    }
+
+    async function fetchSharedGoogleSheet(fileId, rawInput) {
+      const directUrl = buildDirectDownloadUrl(rawInput, fileId);
+      updateDirectDownloadLink(directUrl);
+
+      const exportUrls = [
+        directUrl,
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`
+      ];
+
+      for (const url of exportUrls) {
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) continue;
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) continue;
+          const buffer = await resp.arrayBuffer();
+          return { buffer, displayName: `Google_Drive_${fileId.slice(0, 8)}.xlsx` };
+        } catch (_) {}
+      }
+
+      window.open(directUrl, '_blank', 'noopener');
+      throw new Error(
+        'Browser security (CORS) prevents auto-reading the downloaded file from Google Drive. ' +
+        'The real .xlsx file download has started — once it finishes, select or drag it into "Load / Overwrite Excel File (.xlsx)" above so all columns, dates, and certificate links load completely.'
+      );
+    }
+
+    async function executeSharedSheetLoad() {
+      const fileId = extractSheetFileId(sheetFileIdInput ? sheetFileIdInput.value : '');
+      if (!fileId) {
+        alert('Please paste a valid Google Sheet File ID or share link.');
+        return;
+      }
+
+      if (items.length > 0) {
+        if (!confirm(`Loading this shared sheet will overwrite your currently loaded inventory (${items.length} items). Continue?`)) {
+          return;
+        }
+      }
+
+      const originalBtnLabel = loadSheetBtn.innerHTML;
+      loadSheetBtn.innerHTML = '⏳ Loading Sheet...';
+      loadSheetBtn.disabled = true;
+
+      try {
+        const rawInput = sheetFileIdInput ? sheetFileIdInput.value.trim() : '';
+        const { buffer, displayName } = await fetchSharedGoogleSheet(fileId, rawInput);
+        const loaded = applyWorkbookBuffer(buffer, displayName);
+        if (loaded && sheetFileIdInput) {
+          sheetFileIdInput.value = '';
+        }
+      } catch (err) {
+        alert('Unable to load the shared sheet.\n\nDetails: ' + err.message);
+      } finally {
+        loadSheetBtn.innerHTML = originalBtnLabel;
+        loadSheetBtn.disabled = false;
+      }
+    }
+
+    if (loadSheetBtn && sheetFileIdInput) {
+      sheetFileIdInput.addEventListener('input', () => {
+        const fid = extractSheetFileId(sheetFileIdInput.value);
+        updateDirectDownloadLink(fid ? buildDirectDownloadUrl(sheetFileIdInput.value, fid) : '');
+      });
+      loadSheetBtn.addEventListener('click', executeSharedSheetLoad);
+      sheetFileIdInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          executeSharedSheetLoad();
         }
       });
     }
@@ -1629,25 +2378,25 @@ self.addEventListener('fetch', (event) => {
 
     function updateXlsxStatusUI() {
       if (!pwaXlsxText) return;
-    function toggleMark(key) {
-      const wasSearchFocused = document.activeElement === searchInput;
-      const index = markedItems.indexOf(key);
-      if (index > -1) {
-        markedItems.splice(index, 1);
-      } else {
-        markedItems.push(key);
+      pwaXlsxText.textContent = xlsxSourceStatus;
+    }
+
+    async function updateCacheApiStatusUI() {
+      if (!pwaCacheApiText) return;
+      if (!('caches' in window)) {
+        pwaCacheApiText.textContent = 'ℹ️ Not supported in this context (IndexedDB fallback active)';
+        return;
       }
-      saveMarkedToStorage();
-      updateMarkButtonState();
-      if (currentTab === 1) {
-        updateMarkedBadgesInPlace(gridInventory);
-      }
-      if (currentTab === 2) {
-        updateMarkedBadgesInPlace(gridMarked);
-        renderMarkedTab(false);
-      }
-      if (wasSearchFocused && document.activeElement !== searchInput) {
-        searchInput.focus({ preventScroll: true });
+      try {
+        const cache = await caches.open(OFFLINE_CACHE_NAME);
+        const keys = await cache.keys();
+        const cachedXlsx = await idbGet('cached_xlsx_script');
+        const idbNote = cachedXlsx ? ' + XLSX in IndexedDB' : '';
+        pwaCacheApiText.textContent = keys.length > 0
+          ? `✅ Ready (${keys.length} cached asset${keys.length === 1 ? '' : 's'}${idbNote})`
+          : `⚠️ Empty yet${idbNote} — click Refresh to pre-cache`;
+      } catch (err) {
+        pwaCacheApiText.textContent = 'ℹ️ Unavailable in this context (IndexedDB fallback active)';
       }
     }
 
@@ -1768,42 +2517,41 @@ self.addEventListener('fetch', (event) => {
           showStatusBanner(
             `Offline cache refreshed (${cachedCount} asset${cachedCount === 1 ? '' : 's'} cached${xlsxSaved ? ', XLSX engine saved in IndexedDB' : ''}).`
           );
-    markAllFilteredBtn.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-    });
-    markAllFilteredBtn.addEventListener('click', () => {
-      if (currentFilteredItems.length === 0) return;
-      const wasSearchFocused = document.activeElement === searchInput;
-      currentFilteredItems.forEach(item => {
-        if (!markedItems.includes(item._key)) {
-          markedItems.push(item._key);
         }
-      });
-      saveMarkedToStorage();
-      updateMarkedBadgesInPlace(gridInventory);
-      if (wasSearchFocused && document.activeElement !== searchInput) {
-        searchInput.focus({ preventScroll: true });
       }
-    });
+    }
 
-    unmarkAllFilteredBtn.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-    });
-    unmarkAllFilteredBtn.addEventListener('click', () => {
-      if (currentFilteredItems.length === 0) return;
-      const wasSearchFocused = document.activeElement === searchInput;
-      currentFilteredItems.forEach(item => {
-        const index = markedItems.indexOf(item._key);
-        if (index > -1) {
-          markedItems.splice(index, 1);
-        }
-      });
-      saveMarkedToStorage();
-      updateMarkedBadgesInPlace(gridInventory);
-      if (wasSearchFocused && document.activeElement !== searchInput) {
-        searchInput.focus({ preventScroll: true });
+    /**
+     * Best-effort registration of an inline Blob Service Worker (no external sw.js needed).
+     * Gracefully falls back to Cache API + IndexedDB if the browser restricts blob: SW URLs.
+     */
+    function registerInlineBlobServiceWorker() {
+      if (!('serviceWorker' in navigator)) {
+        swStatusMessage = 'ℹ️ Not supported — Cache API + IndexedDB keep offline mode active';
+        if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+        return;
       }
-    });
+
+      if (!location.protocol.startsWith('http')) {
+        swStatusMessage = 'ℹ️ Not available on ' + location.protocol + ' (IndexedDB + cached XLSX keep offline mode active)';
+        if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+        return;
+      }
+
+      try {
+        const blob = new Blob([INLINE_SW_CODE], { type: 'application/javascript' });
+        const swUrl = URL.createObjectURL(blob);
+        navigator.serviceWorker.register(swUrl)
+          .then((reg) => {
+            swStatusMessage = '✅ Active (Inline Blob SW registered)';
+            if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+            URL.revokeObjectURL(swUrl);
+          })
+          .catch(() => {
+            URL.revokeObjectURL(swUrl);
+            swStatusMessage = 'ℹ️ Not available in this context (Cache API + IndexedDB keep offline mode active)';
+            if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+          });
       } catch (_) {
         swStatusMessage = 'ℹ️ Not available in this context (Cache API + IndexedDB keep offline mode active)';
         if (pwaSwText) pwaSwText.textContent = swStatusMessage;
