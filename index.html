@@ -11,36 +11,19 @@
 <meta name="apple-mobile-web-app-title" content="Damietta yard inventory">
 
 <!-- Web App Manifest with File Handlers & Share Target -->
-<link rel="manifest" href="data:application/manifest+json,{
-  \"name\": \"Damietta yard inventory\",
-  \"short_name\": \"Inventory\",
-  \"start_url\": \"./\",
-  \"display\": \"standalone\",
-  \"background_color\": \"#0f172a\",
-  \"theme_color\": \"#0f172a\",
-  \"icons\": [
-    {
-      \"src\": \"https://companieslogo.com/img/orig/E-c310aaa5.png\",
-      \"sizes\": \"192x192\",
-      \"type\": \"image/png\",
-      \"purpose\": \"any maskable\"
-    },
-    {
-      \"src\": \"https://companieslogo.com/img/orig/E-c310aaa5.png\",
-      \"sizes\": \"512x512\",
-      \"type\": \"image/png\"
-    }
-  ],
-  \"file_handlers\": [
-    {
-      \"action\": \"./\",
-      \"accept\": {
-        \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\": [\".xlsx\"],
-        \"application/vnd.ms-excel\": [\".xls\"]
-      }
-    }
-  ]
-}">
+<link rel="manifest" id="appManifest">
+<script>
+  // Built at run time so the manifest gets full addresses, while the app stays one file
+  (function () {
+    const manifest = {"name": "Damietta yard inventory", "short_name": "Inventory", "display": "standalone", "background_color": "#0f172a", "theme_color": "#0f172a", "icons": [{"src": "https://companieslogo.com/img/orig/E-c310aaa5.png", "sizes": "192x192", "type": "image/png"}, {"src": "https://companieslogo.com/img/orig/E-c310aaa5.png", "sizes": "512x512", "type": "image/png"}], "file_handlers": [{"accept": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"], "application/vnd.ms-excel": [".xls"]}}]};
+    const page = location.href.split(/[?#]/)[0];
+    manifest.start_url = page;
+    manifest.scope = new URL('./', page).href;
+    manifest.file_handlers[0].action = page;
+    document.getElementById('appManifest').href = URL.createObjectURL(
+      new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' }));
+  })();
+</script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Damietta yard inventory</title>
@@ -4996,7 +4979,7 @@ async function handleShareManifestWhatsApp() {
     }
 
     async function checkForIncomingOpenedFiles() {
-      if ('launchQueue' in window && 'files' in LaunchParams.prototype) {
+      if ('launchQueue' in window) {
         window.launchQueue.setConsumer(async (launchParams) => {
           if (!launchParams.files || launchParams.files.length === 0) return;
           const files = [];
@@ -5367,6 +5350,8 @@ async function handleShareManifestWhatsApp() {
       if (!files || files.length === 0) return;
 
       let filesProcessed = 0;
+      let sheetsAdded = 0;
+      const skipped = [];
       const totalFiles = files.length;
 
       Array.from(files).forEach(file => {
@@ -5374,7 +5359,9 @@ async function handleShareManifestWhatsApp() {
 
         reader.onload = function(evt) {
           try {
-            parseWorkbookBuffer(evt.target.result, file.name);
+            const added = parseWorkbookBuffer(evt.target.result, file.name);
+            sheetsAdded += added;
+            if (!added) skipped.push(file.name);
 
             filesProcessed++;
             if (filesProcessed === totalFiles) {
@@ -5384,7 +5371,12 @@ async function handleShareManifestWhatsApp() {
       if (currentTab === 5) renderExecutiveDashboard();
               displayedItemCount = 50;
               switchTab(1);
-              showStatusBanner(`Successfully imported ${totalFiles} file(s). Total records: ${getTotalItemsCount()}`);
+              if (sheetsAdded) {
+                showStatusBanner(`Successfully imported ${totalFiles - skipped.length} file(s). Total records: ${getTotalItemsCount()}`);
+              }
+              if (skipped.length) {
+                alert(`No matching tabs in: ${skipped.join(', ')}\n\nPetrobel files need "PTB" or "Petrobel" in the file name and a "Petrobel stock" tab. IEOC files need a "SAP Stock", "Write Off" or "Out of SAP" tab.`);
+              }
             }
           } catch(err) {
             alert("Error parsing Excel file: " + file.name);
