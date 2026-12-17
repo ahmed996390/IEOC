@@ -17,8 +17,6 @@
 
   <!-- SheetJS with Cell Styling, Borders, Fills & Hyperlinks Support -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
-  <!-- Google Identity Services for OAuth Sign-In -->
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
 
   <style>
     :root {
@@ -792,48 +790,22 @@
       <input type="file" id="excelFileInput" accept=".xlsx, .xls">
 
       <div style="width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 0.65rem; margin-top: 0.25rem; text-align: left; background-color: rgba(15, 23, 42, 0.55); padding: 1rem; border-radius: 12px; border: 1px solid var(--border);">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-          <span style="font-size: 0.85rem; font-weight: 700; color: var(--accent);">🔐 Restricted Google Sheet Access</span>
-          <span id="googleAuthStatus" style="font-size: 0.75rem; color: var(--text-muted);">Not signed in</span>
-        </div>
-
-        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-          <button type="button" id="googleSignInBtn" class="log-btn" style="flex: 1 1 180px; max-width: 100%; padding: 0.6rem 0.9rem; font-size: 0.84rem;">
-            🔑 Sign in with Google
-          </button>
-          <button type="button" id="googleSignOutBtn" class="danger-btn" style="display: none; flex: 0 1 auto; max-width: 100%; padding: 0.6rem 0.9rem; font-size: 0.84rem;">
-            Sign Out
-          </button>
-        </div>
-
-        <details id="oauthConfigDetails" style="font-size: 0.78rem; color: var(--text-muted);">
-          <summary style="cursor: pointer; color: var(--accent); font-weight: 600;">⚙️ Google OAuth Client ID Settings</summary>
-          <div style="margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.4rem;">
-            <input
-              type="text"
-              id="googleClientIdInput"
-              placeholder="Paste Google OAuth Client ID (e.g. 12345-abc.apps.googleusercontent.com)"
-              autocomplete="off"
-              style="width: 100%; padding: 0.55rem 0.75rem; border-radius: 8px; border: 1px solid var(--border); background-color: var(--bg-color); color: var(--text-main); font-size: 0.82rem; outline: none;"
-            >
-            <button type="button" id="saveClientIdBtn" class="mark-all-btn" style="align-self: flex-start; padding: 0.35rem 0.75rem;">
-              💾 Save Client ID
-            </button>
-          </div>
-        </details>
-
-        <label for="sheetPasswordInput" style="font-size: 0.82rem; font-weight: 600; color: var(--text-main); margin-top: 0.15rem;">
-          Password (Google Sheet File ID)
+        <span style="font-size: 0.85rem; font-weight: 700; color: var(--accent);">🔗 Load Shared Google Sheet</span>
+        <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.4;">
+          Paste the File ID or share link of a Google Sheet / Excel file set to <b>Anyone with the link can view</b>.
+        </p>
+        <label for="sheetFileIdInput" style="font-size: 0.82rem; font-weight: 600; color: var(--text-main);">
+          write the ID
         </label>
         <input
-          type="password"
-          id="sheetPasswordInput"
-          placeholder="Enter file ID as password..."
+          type="text"
+          id="sheetFileIdInput"
+          placeholder="Paste Here..."
           autocomplete="off"
           style="width: 100%; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1px solid var(--border); background-color: var(--bg-color); color: var(--text-main); font-size: 0.88rem; outline: none;"
         >
-        <button type="button" id="unlockSheetBtn" class="log-btn" style="max-width: 100%;">
-          🔓 Unlock &amp; Load Google Sheet
+        <button type="button" id="loadSheetBtn" class="log-btn" style="max-width: 100%;">
+          ⬇️ Load
         </button>
       </div>
 
@@ -1739,127 +1711,14 @@
     }
 
     // =========================================================================
-    // Google Identity Services (OAuth 2.0) + Google Drive API v3 for Restricted Sheets
+    // Load Public / "Anyone with the link" Google Sheet or Drive Excel File
     // =========================================================================
-    const DEFAULT_GOOGLE_CLIENT_ID = '581682379146-p3etll2oqbu4t4se5jk6m8p9i3g8vj6b.apps.googleusercontent.com';
-    const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+    try { localStorage.removeItem('rigging_google_client_id'); } catch (e) {}
 
-    let googleAccessToken = null;
-    let googleTokenExpiry = 0;
-    let googleTokenClient = null;
-    let pendingUnlockAfterAuth = false;
+    const sheetFileIdInput = document.getElementById('sheetFileIdInput');
+    const loadSheetBtn = document.getElementById('loadSheetBtn');
 
-    const googleSignInBtn = document.getElementById('googleSignInBtn');
-    const googleSignOutBtn = document.getElementById('googleSignOutBtn');
-    const googleAuthStatus = document.getElementById('googleAuthStatus');
-    const googleClientIdInput = document.getElementById('googleClientIdInput');
-    const saveClientIdBtn = document.getElementById('saveClientIdBtn');
-    const oauthConfigDetails = document.getElementById('oauthConfigDetails');
-    const sheetPasswordInput = document.getElementById('sheetPasswordInput');
-    const unlockSheetBtn = document.getElementById('unlockSheetBtn');
-
-    function getConfiguredClientId() {
-      const saved = (localStorage.getItem('rigging_google_client_id') || '').trim();
-      return saved || DEFAULT_GOOGLE_CLIENT_ID;
-    }
-
-    function updateGoogleAuthUI() {
-      const hasValidToken = Boolean(googleAccessToken && Date.now() < googleTokenExpiry);
-      if (hasValidToken) {
-        googleAuthStatus.textContent = '✅ Google Account Connected';
-        googleAuthStatus.style.color = 'var(--mark-color)';
-        googleSignInBtn.textContent = '🔄 Refresh Google Session';
-        googleSignOutBtn.style.display = 'inline-flex';
-      } else {
-        googleAuthStatus.textContent = 'Not signed in';
-        googleAuthStatus.style.color = 'var(--text-muted)';
-        googleSignInBtn.textContent = '🔑 Sign in with Google';
-        googleSignOutBtn.style.display = 'none';
-      }
-    }
-
-    if (googleClientIdInput) {
-      const initialCid = getConfiguredClientId();
-      if (initialCid) {
-        googleClientIdInput.value = initialCid;
-      } else if (oauthConfigDetails) {
-        oauthConfigDetails.open = true;
-      }
-    }
-
-    if (saveClientIdBtn && googleClientIdInput) {
-      saveClientIdBtn.addEventListener('click', () => {
-        const val = googleClientIdInput.value.trim();
-        if (!val) {
-          localStorage.removeItem('rigging_google_client_id');
-          googleTokenClient = null;
-          showStatusBanner('Cleared saved Google OAuth Client ID.');
-          return;
-        }
-        localStorage.setItem('rigging_google_client_id', val);
-        googleTokenClient = null;
-        showStatusBanner('Saved Google OAuth Client ID.');
-      });
-    }
-
-    function ensureGoogleTokenClient() {
-      const clientId = getConfiguredClientId();
-      if (!clientId) {
-        if (oauthConfigDetails) oauthConfigDetails.open = true;
-        alert('Please enter your Google OAuth 2.0 Web Client ID under "Google OAuth Client ID Settings" first.');
-        return null;
-      }
-      if (!window.google || !google.accounts || !google.accounts.oauth2) {
-        alert('Google Sign-In library is still loading or blocked. Please check your internet connection and try again.');
-        return null;
-      }
-      if (!googleTokenClient) {
-        googleTokenClient = google.accounts.oauth2.initTokenClient({
-          client_id: clientId,
-          scope: DRIVE_READONLY_SCOPE,
-          callback: async (tokenResponse) => {
-            if (tokenResponse.error) {
-              pendingUnlockAfterAuth = false;
-              alert('Google Sign-In failed: ' + (tokenResponse.error_description || tokenResponse.error));
-              return;
-            }
-            googleAccessToken = tokenResponse.access_token;
-            const expiresInSec = Number(tokenResponse.expires_in || 3500);
-            googleTokenExpiry = Date.now() + Math.max(60, expiresInSec - 60) * 1000;
-            updateGoogleAuthUI();
-            showStatusBanner('Signed in with Google. Ready to unlock restricted sheet.');
-
-            if (pendingUnlockAfterAuth) {
-              pendingUnlockAfterAuth = false;
-              await executeSheetUnlock();
-            }
-          }
-        });
-      }
-      return googleTokenClient;
-    }
-
-    if (googleSignInBtn) {
-      googleSignInBtn.addEventListener('click', () => {
-        const client = ensureGoogleTokenClient();
-        if (!client) return;
-        client.requestAccessToken({ prompt: googleAccessToken ? 'select_account' : 'consent' });
-      });
-    }
-
-    if (googleSignOutBtn) {
-      googleSignOutBtn.addEventListener('click', () => {
-        if (googleAccessToken && window.google && google.accounts && google.accounts.oauth2) {
-          google.accounts.oauth2.revoke(googleAccessToken, () => {});
-        }
-        googleAccessToken = null;
-        googleTokenExpiry = 0;
-        updateGoogleAuthUI();
-        showStatusBanner('Signed out of Google account.');
-      });
-    }
-
-    function extractSheetPasswordId(rawInput) {
+    function extractSheetFileId(rawInput) {
       const trimmed = String(rawInput || '').trim();
       if (!trimmed) return '';
       const dMatch = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
@@ -1870,98 +1729,154 @@
       return cleaned.length >= 10 ? cleaned : '';
     }
 
-    async function fetchRestrictedGoogleSheet(fileId, accessToken) {
-      const apiBase = ['https:/', '/www.googleapis.com', '/drive/v3/files/', encodeURIComponent(fileId)].join('');
-      const metaResp = await fetch(`${apiBase}?fields=id,name,mimeType&supportsAllDrives=true`, {
-        headers: { Authorization: `Bearer ${accessToken}` }
+    // CORS-free JSONP loader using Google Visualization API (works for "Anyone with the link" Google Sheets, even from file://)
+    function loadGvizSheetJsonp(fileId, sheetName) {
+      return new Promise((resolve, reject) => {
+        const cbName = '__gvizCb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+        const script = document.createElement('script');
+        let done = false;
+        const cleanup = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          try { delete window[cbName]; } catch (_) { window[cbName] = undefined; }
+          script.remove();
+        };
+        const timer = setTimeout(() => { cleanup(); reject(new Error('Request timed out for tab: ' + sheetName)); }, 12000);
+
+        window[cbName] = (resp) => {
+          cleanup();
+          if (!resp || resp.status === 'error' || !resp.table) {
+            const msg = resp && resp.errors && resp.errors[0] ? resp.errors[0].detailed_message || resp.errors[0].message : 'Tab not found or sheet not public';
+            reject(new Error(msg));
+            return;
+          }
+          resolve(resp.table);
+        };
+
+        script.onerror = () => {
+          cleanup();
+          reject(new Error('Network error or sheet is not shared as "Anyone with the link can view".'));
+        };
+
+        const q = encodeURIComponent(sheetName);
+        script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/gviz/tq?sheet=${q}&headers=1&tqx=out:json;responseHandler:${cbName}`;
+        document.head.appendChild(script);
       });
-
-      if (!metaResp.ok) {
-        if (metaResp.status === 401) {
-          googleAccessToken = null;
-          googleTokenExpiry = 0;
-          updateGoogleAuthUI();
-          throw new Error('Google session expired. Please sign in again.');
-        }
-        if (metaResp.status === 403 || metaResp.status === 404) {
-          throw new Error('Incorrect password or your signed-in Google account does not have access to this restricted sheet.');
-        }
-        throw new Error(`Google Drive API error (${metaResp.status})`);
-      }
-
-      const meta = await metaResp.json();
-      const isNativeGoogleSheet = meta.mimeType === 'application/vnd.google-apps.spreadsheet';
-      const downloadEndpoint = isNativeGoogleSheet
-        ? `${apiBase}/export?mimeType=${encodeURIComponent('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}`
-        : `${apiBase}?alt=media&supportsAllDrives=true`;
-
-      const fileResp = await fetch(downloadEndpoint, {
-        headers: { Authorization: `Bearer ${accessToken}` }
-      });
-
-      if (!fileResp.ok) {
-        throw new Error(`Failed to download sheet data (${fileResp.status})`);
-      }
-
-      const buffer = await fileResp.arrayBuffer();
-      const displayName = meta.name
-        ? (meta.name.endsWith('.xlsx') || meta.name.endsWith('.xls') ? meta.name : `${meta.name}.xlsx`)
-        : `Google_Sheet_${fileId.slice(0, 8)}.xlsx`;
-
-      return { buffer, displayName };
     }
 
-    async function executeSheetUnlock() {
-      const fileId = extractSheetPasswordId(sheetPasswordInput ? sheetPasswordInput.value : '');
-      if (!fileId || fileId.length < 10) {
-        alert('Please paste a valid Sheet Password.');
-        return;
+    function gvizTableToAoa(table) {
+      const cols = table.cols || [];
+      const headerRow = cols.map(c => (c && (c.label || c.id)) || '');
+      const dataRows = (table.rows || []).map(r => (r.c || []).map(cell => {
+        if (!cell) return '';
+        if (cell.f !== undefined && cell.f !== null && cell.f !== '') return cell.f;
+        return cell.v !== undefined && cell.v !== null ? cell.v : '';
+      }));
+      return [headerRow, ...dataRows];
+    }
+
+    async function fetchSharedGoogleSheetViaJsonp(fileId) {
+      const wb = XLSX.utils.book_new();
+      const candidates = [
+        ['Wire slings', 'Wire Slings', 'wire slings'],
+        ['Webbing slings', 'Webbing Slings', 'webbing slings']
+      ];
+      let loadedTabs = 0;
+
+      for (const names of candidates) {
+        let table = null;
+        let usedName = names[0];
+        for (const name of names) {
+          try {
+            const t = await loadGvizSheetJsonp(fileId, name);
+            if (t && Array.isArray(t.rows) && t.rows.length > 0) {
+              table = t;
+              usedName = name;
+              break;
+            }
+          } catch (_) {}
+        }
+        if (table) {
+          const aoa = gvizTableToAoa(table);
+          const ws = XLSX.utils.aoa_to_sheet(aoa);
+          XLSX.utils.book_append_sheet(wb, ws, usedName);
+          loadedTabs++;
+        }
       }
 
-      const hasValidToken = Boolean(googleAccessToken && Date.now() < googleTokenExpiry);
-      if (!hasValidToken) {
-        const client = ensureGoogleTokenClient();
-        if (!client) return;
-        pendingUnlockAfterAuth = true;
-        client.requestAccessToken({ prompt: 'consent' });
+      if (loadedTabs === 0) {
+        throw new Error('Could not read "Wire slings" or "Webbing slings" tabs via Google Sheets. Make sure this is a native Google Sheet (not a raw uploaded .xlsx) shared as "Anyone with the link can view".');
+      }
+
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      return { buffer: wbout, displayName: `Google_Sheet_${fileId.slice(0, 8)}.xlsx` };
+    }
+
+    async function fetchSharedGoogleSheet(fileId) {
+      // 1st choice: CORS-free JSONP (works everywhere including file:// and Canvas)
+      try {
+        return await fetchSharedGoogleSheetViaJsonp(fileId);
+      } catch (jsonpErr) {
+        // 2nd choice: direct export fetch (works when served with permissive headers)
+        const urls = [
+          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
+          `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`
+        ];
+        for (const url of urls) {
+          try {
+            const resp = await fetch(url);
+            if (!resp.ok) continue;
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('text/html')) continue;
+            const buffer = await resp.arrayBuffer();
+            return { buffer, displayName: `Google_Sheet_${fileId.slice(0, 8)}.xlsx` };
+          } catch (_) {}
+        }
+        throw jsonpErr;
+      }
+    }
+
+    async function executeSharedSheetLoad() {
+      const fileId = extractSheetFileId(sheetFileIdInput ? sheetFileIdInput.value : '');
+      if (!fileId) {
+        alert('Please paste a valid Google Sheet File ID or share link.');
         return;
       }
 
       if (items.length > 0) {
-        if (!confirm(`Unlocking and loading this sheet will overwrite your currently loaded inventory (${items.length} items). Continue?`)) {
+        if (!confirm(`Loading this shared sheet will overwrite your currently loaded inventory (${items.length} items). Continue?`)) {
           return;
         }
       }
 
-      const originalBtnLabel = unlockSheetBtn.innerHTML;
-      unlockSheetBtn.innerHTML = '⏳ Verifying & Loading Sheet...';
-      unlockSheetBtn.disabled = true;
+      const originalBtnLabel = loadSheetBtn.innerHTML;
+      loadSheetBtn.innerHTML = '⏳ Loading Sheet...';
+      loadSheetBtn.disabled = true;
 
       try {
-        const { buffer, displayName } = await fetchRestrictedGoogleSheet(fileId, googleAccessToken);
+        const { buffer, displayName } = await fetchSharedGoogleSheet(fileId);
         const loaded = applyWorkbookBuffer(buffer, displayName);
-        if (loaded && sheetPasswordInput) {
-          sheetPasswordInput.value = '';
+        if (loaded && sheetFileIdInput) {
+          sheetFileIdInput.value = '';
         }
       } catch (err) {
-        alert('Unable to unlock and load the sheet.\n\nDetails: ' + err.message);
+        alert('Unable to load the shared sheet.\n\nDetails: ' + err.message);
       } finally {
-        unlockSheetBtn.innerHTML = originalBtnLabel;
-        unlockSheetBtn.disabled = false;
+        loadSheetBtn.innerHTML = originalBtnLabel;
+        loadSheetBtn.disabled = false;
       }
     }
 
-    if (unlockSheetBtn && sheetPasswordInput) {
-      unlockSheetBtn.addEventListener('click', executeSheetUnlock);
-      sheetPasswordInput.addEventListener('keydown', (e) => {
+    if (loadSheetBtn && sheetFileIdInput) {
+      loadSheetBtn.addEventListener('click', executeSharedSheetLoad);
+      sheetFileIdInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          executeSheetUnlock();
+          executeSharedSheetLoad();
         }
       });
     }
-
-    updateGoogleAuthUI();
   </script>
 </body>
 </html>
