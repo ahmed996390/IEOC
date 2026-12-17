@@ -6,10 +6,14 @@
 <link rel="apple-touch-icon" sizes="180x180" href="https://companieslogo.com/img/orig/E-c310aaa5.png">
 <link rel="icon" type="image/png" sizes="192x192" href="https://companieslogo.com/img/orig/E-c310aaa5.png">
 
-<!-- Mobile App Capabilities -->
+<!-- Mobile App & PWA Capabilities -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Rigging Inventory">
+<meta name="theme-color" content="#0f172a">
+
+<!-- Inline Web App Manifest (Data URI) -->
+<link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%22Rigging%20Inventory%22%2C%22short_name%22%3A%22Rigging%22%2C%22start_url%22%3A%22.%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230f172a%22%2C%22theme_color%22%3A%22%2338bdf8%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcompanieslogo.com%2Fimg%2Forig%2FE-c310aaa5.png%22%2C%22sizes%22%3A%22192x192%22%2C%22type%22%3A%22image%2Fpng%22%7D%2C%7B%22src%22%3A%22https%3A%2F%2Fcompanieslogo.com%2Fimg%2Forig%2FE-c310aaa5.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%7D%5D%7D">
 
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -76,6 +80,33 @@
       h1 {
         font-size: 2.25rem;
       }
+    }
+
+    /* Live Online / Offline Status Pill */
+    .network-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      margin-top: 0.6rem;
+      padding: 0.25rem 0.75rem;
+      border-radius: 9999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      border: 1px solid var(--border);
+      transition: all 0.25s ease;
+    }
+
+    .network-pill.online {
+      background-color: rgba(34, 197, 94, 0.14);
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #4ade80;
+    }
+
+    .network-pill.offline {
+      background-color: rgba(234, 179, 8, 0.16);
+      border-color: rgba(234, 179, 8, 0.5);
+      color: #facc15;
     }
 
     /* Fixed Bottom Navigation Tab Bar */
@@ -529,7 +560,7 @@
     /* Summary Card in Tab 3 */
     .summary-box {
       max-width: 720px;
-      margin: 0 auto;
+      margin: 0 auto 1.25rem auto;
       background-color: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 16px;
@@ -699,6 +730,7 @@
   <header>
     <h1>Rigging Inventory</h1>
     <p style="color: var(--text-muted)">Wire Slings &amp; Webbing Slings Catalog</p>
+    <div id="networkStatusBadge" class="network-pill online">● Online</div>
   </header>
 
   <div id="statusBanner" class="status-banner"></div>
@@ -826,6 +858,29 @@
         No Excel file currently loaded.
       </div>
     </div>
+
+    <!-- Offline & PWA Status Card -->
+    <div class="summary-box">
+      <h4>Offline Cache Status (Self-Contained)</h4>
+      <div style="display: flex; flex-direction: column; gap: 0.55rem; font-size: 0.88rem; color: var(--text-main);">
+        <div><b>Connection:</b> <span id="pwaNetworkText">Checking...</span></div>
+        <div><b>Storage Engine:</b> <span id="pwaStorageText">Initializing IndexedDB...</span></div>
+        <div><b>Offline Cache (Cache API):</b> <span id="pwaCacheApiText">Checking...</span></div>
+        <div><b>Excel Engine (XLSX):</b> <span id="pwaXlsxText">Checking...</span></div>
+        <div><b>Service Worker:</b> <span id="pwaSwText">Checking...</span></div>
+        <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.45;">
+          No separate <code>sw.js</code> file is required. This app pre-caches its core assets with the browser <b>Cache API</b> and saves the <b>SheetJS (XLSX)</b> engine inside <b>IndexedDB</b> (<code>RiggingInventoryDB</code>) so Excel import/export and your inventory work fully offline—even as a standalone file.
+        </p>
+        <div style="display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.35rem;">
+          <button type="button" id="refreshOfflineCacheBtn" class="log-btn" style="max-width: 240px; padding: 0.6rem 1rem; font-size: 0.84rem;">
+            🔄 Refresh / Pre-cache for Offline
+          </button>
+          <button type="button" id="clearOfflineCacheBtn" class="danger-btn" style="max-width: 210px; padding: 0.6rem 1rem; font-size: 0.84rem;">
+            🗑️ Clear Offline Cache
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Detail Modal -->
@@ -862,8 +917,137 @@
   </div>
 
   <script>
+    // =========================================================================
+    // Persistent Device Storage Helper: IndexedDB + localStorage Fallback
+    // =========================================================================
+    const DB_NAME = 'RiggingInventoryDB';
+    const DB_VERSION = 1;
+    const STORE_NAME = 'state';
+
+    let dbInstance = null;
+    let storageEngine = 'IndexedDB'; // 'IndexedDB' or 'localStorage'
+
+    /**
+     * Opens (or creates) the IndexedDB database `RiggingInventoryDB`.
+     */
+    function openRiggingDB() {
+      return new Promise((resolve, reject) => {
+        if (!('indexedDB' in window)) {
+          return reject(new Error('IndexedDB is not supported in this browser.'));
+        }
+        if (dbInstance) return resolve(dbInstance);
+
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onupgradeneeded = (event) => {
+          const db = event.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME);
+          }
+        };
+        request.onsuccess = (event) => {
+          dbInstance = event.target.result;
+          storageEngine = 'IndexedDB';
+          resolve(dbInstance);
+        };
+        request.onerror = (event) => {
+          reject(event.target.error || new Error('Failed to open IndexedDB.'));
+        };
+      });
+    }
+
+    /**
+     * Saves a key-value pair into IndexedDB, falling back to localStorage on failure.
+     */
+    async function idbSet(key, value) {
+      try {
+        const db = await openRiggingDB();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.put(value, key);
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error);
+          tx.onerror = () => reject(tx.error);
+        });
+        return true;
+      } catch (err) {
+        console.warn(`IndexedDB set failed for "${key}", falling back to localStorage:`, err);
+        storageEngine = 'localStorage';
+        // Do not attempt to serialize raw ArrayBuffer into localStorage
+        if (key === 'rawFile') return false;
+        try {
+          if (key === 'items') localStorage.setItem('rigging_excel_items', JSON.stringify(value));
+          else if (key === 'fileName') localStorage.setItem('rigging_excel_filename', String(value || ''));
+          else if (key === 'markedItems') localStorage.setItem('rigging_marked_keys', JSON.stringify(value));
+          return true;
+        } catch (lsErr) {
+          console.error('localStorage fallback also failed:', lsErr);
+          return false;
+        }
+      }
+    }
+
+    /**
+     * Reads a value by key from IndexedDB, falling back to localStorage on failure.
+     */
+    async function idbGet(key) {
+      try {
+        const db = await openRiggingDB();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.get(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      } catch (err) {
+        console.warn(`IndexedDB get failed for "${key}", falling back to localStorage:`, err);
+        storageEngine = 'localStorage';
+        try {
+          if (key === 'items') {
+            const raw = localStorage.getItem('rigging_excel_items');
+            return raw ? JSON.parse(raw) : undefined;
+          }
+          if (key === 'fileName') return localStorage.getItem('rigging_excel_filename') || undefined;
+          if (key === 'markedItems') {
+            const raw = localStorage.getItem('rigging_marked_keys');
+            return raw ? JSON.parse(raw) : undefined;
+          }
+        } catch (_) {}
+        return undefined;
+      }
+    }
+
+    /**
+     * Clears all stored state from both IndexedDB and legacy localStorage keys.
+     */
+    async function idbClearAll() {
+      try {
+        const db = await openRiggingDB();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.clear();
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error);
+        });
+      } catch (err) {
+        console.warn('IndexedDB clear warning:', err);
+      }
+      try {
+        localStorage.removeItem('rigging_excel_items');
+        localStorage.removeItem('rigging_excel_filename');
+        localStorage.removeItem('rigging_marked_keys');
+      } catch (_) {}
+    }
+
+    // =========================================================================
+    // Application State
+    // =========================================================================
     let items = [];
     let markedItems = []; // Stores unique item keys (_key)
+    let loadedFileName = '';
+    let hasRawFileSaved = false;
     let currentFilteredItems = [];
     let activeModalItem = null;
     let currentTab = 1;
@@ -906,29 +1090,158 @@
     const waShareTextBtn = document.getElementById('waShareTextBtn');
     const waShareFileBtn = document.getElementById('waShareFileBtn');
 
-    window.addEventListener('DOMContentLoaded', () => {
-      const savedItems = localStorage.getItem('rigging_excel_items');
-      const savedFileName = localStorage.getItem('rigging_excel_filename');
-      const savedMarked = localStorage.getItem('rigging_marked_keys');
+    // PWA & Network Status Elements
+    const networkStatusBadge = document.getElementById('networkStatusBadge');
+    const pwaNetworkText = document.getElementById('pwaNetworkText');
+    const pwaStorageText = document.getElementById('pwaStorageText');
+    const pwaCacheApiText = document.getElementById('pwaCacheApiText');
+    const pwaXlsxText = document.getElementById('pwaXlsxText');
+    const pwaSwText = document.getElementById('pwaSwText');
+    const refreshOfflineCacheBtn = document.getElementById('refreshOfflineCacheBtn');
+    const clearOfflineCacheBtn = document.getElementById('clearOfflineCacheBtn');
 
-      if (savedMarked) {
-        try {
-          markedItems = JSON.parse(savedMarked) || [];
-        } catch (e) {}
+    // Self-Contained Offline Cache Constants
+    const OFFLINE_CACHE_NAME = 'rigging-inventory-offline-v2';
+    const XLSX_CDN_URL = 'https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js';
+    const APP_ICON_URL = 'https://companieslogo.com/img/orig/E-c310aaa5.png';
+    let xlsxSourceStatus = 'Checking...';
+    let swStatusMessage = 'Checking...';
+
+    // Clipboard helper with fallback for iFrame / older browsers
+    function copyTextToClipboard(text, successMsg, failMsg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          showStatusBanner(successMsg);
+        }).catch(() => {
+          fallbackCopy(text, successMsg, failMsg);
+        });
+      } else {
+        fallbackCopy(text, successMsg, failMsg);
+      }
+    }
+
+    function fallbackCopy(text, successMsg, failMsg) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        showStatusBanner(ok ? successMsg : failMsg);
+      } catch (e) {
+        showStatusBanner(failMsg);
+      }
+    }
+
+    // Live Online / Offline UI updater
+    function updateNetworkStatus() {
+      const isOnline = navigator.onLine;
+      if (networkStatusBadge) {
+        networkStatusBadge.textContent = isOnline ? '● Online' : '● Offline Mode';
+        networkStatusBadge.className = 'network-pill ' + (isOnline ? 'online' : 'offline');
+      }
+      if (pwaNetworkText) {
+        pwaNetworkText.textContent = isOnline
+          ? '🟢 Online (Connected)'
+          : '🟡 Offline Mode (Using locally saved data)';
+      }
+      updateStorageStatusText();
+    }
+
+    function updateStorageStatusText() {
+      if (!pwaStorageText) return;
+      const engineBadge = storageEngine === 'IndexedDB'
+        ? '✅ IndexedDB active (No 5MB limit)'
+        : '⚠️ localStorage fallback active';
+      pwaStorageText.textContent = `${engineBadge} — ${items.length} items & ${markedItems.length} marked saved on device`;
+    }
+
+    window.addEventListener('online', () => {
+      updateNetworkStatus();
+      showStatusBanner('Back online.');
+    });
+
+    window.addEventListener('offline', () => {
+      updateNetworkStatus();
+      showStatusBanner('You are now offline — saved inventory remains available.');
+    });
+
+    // Asynchronously restore state from IndexedDB (with one-time migration from localStorage)
+    window.addEventListener('DOMContentLoaded', async () => {
+      updateNetworkStatus();
+
+      try {
+        await openRiggingDB();
+      } catch (_) {
+        storageEngine = 'localStorage';
       }
 
-      if (savedItems) {
-        try {
-          items = JSON.parse(savedItems) || [];
-          updateMarkedBadge();
-          updateSummaryBox(savedFileName);
-          filterData(true);
-          if (items.length > 0) {
-            showStatusBanner(`Restored database: <strong>${savedFileName || 'Rigging Workbook'}</strong> (${items.length} items)`);
+      // Ensure SheetJS (XLSX) is available offline from IndexedDB if CDN was unreachable
+      await ensureXlsxLoadedOffline();
+
+      // Best-effort Cache API pre-caching + Inline Blob Service Worker registration
+      preCacheAssetsForOffline(false);
+      registerInlineBlobServiceWorker();
+
+      try {
+        let savedItems = await idbGet('items');
+        let savedFileName = await idbGet('fileName');
+        let savedMarked = await idbGet('markedItems');
+        const savedRawFile = await idbGet('rawFile');
+        hasRawFileSaved = Boolean(savedRawFile);
+
+        // Migrate legacy localStorage data into IndexedDB if IndexedDB is currently empty
+        if (!savedItems || !Array.isArray(savedItems) || savedItems.length === 0) {
+          const lsItemsRaw = localStorage.getItem('rigging_excel_items');
+          const lsFileName = localStorage.getItem('rigging_excel_filename');
+          const lsMarkedRaw = localStorage.getItem('rigging_marked_keys');
+
+          if (lsItemsRaw) {
+            try {
+              const parsedLsItems = JSON.parse(lsItemsRaw);
+              if (Array.isArray(parsedLsItems) && parsedLsItems.length > 0) {
+                savedItems = parsedLsItems;
+                savedFileName = lsFileName || 'Rigging Workbook';
+                savedMarked = lsMarkedRaw ? (JSON.parse(lsMarkedRaw) || []) : [];
+
+                if (storageEngine === 'IndexedDB') {
+                  await idbSet('items', savedItems);
+                  await idbSet('fileName', savedFileName);
+                  await idbSet('markedItems', savedMarked);
+                }
+              }
+            } catch (migErr) {
+              console.warn('Migration from localStorage failed:', migErr);
+            }
           }
-        } catch (e) {
-          localStorage.removeItem('rigging_excel_items');
         }
+
+        if (Array.isArray(savedMarked)) {
+          markedItems = savedMarked;
+        }
+        if (savedFileName) {
+          loadedFileName = savedFileName;
+        }
+        if (Array.isArray(savedItems) && savedItems.length > 0) {
+          items = savedItems;
+        }
+
+        updateMarkedBadge();
+        updateSummaryBox(loadedFileName);
+        updateStorageStatusText();
+        filterData(true);
+
+        if (items.length > 0) {
+          showStatusBanner(
+            `Restored from ${storageEngine}: <strong>${loadedFileName || 'Rigging Workbook'}</strong> (${items.length} items, ${markedItems.length} marked)`
+          );
+        }
+      } catch (err) {
+        console.error('Error restoring database:', err);
+        updateStorageStatusText();
       }
     });
 
@@ -945,15 +1258,15 @@
       } else if (tabNum === 2) {
         renderMarkedTab(false);
       } else if (tabNum === 3) {
-        updateSummaryBox(localStorage.getItem('rigging_excel_filename'));
+        updateSummaryBox(loadedFileName);
+        updateNetworkStatus();
       }
     }
 
     function saveMarkedToStorage() {
-      try {
-        localStorage.setItem('rigging_marked_keys', JSON.stringify(markedItems));
-      } catch (e) {}
       updateMarkedBadge();
+      updateStorageStatusText();
+      idbSet('markedItems', markedItems);
     }
 
     function updateMarkedBadge() {
@@ -967,13 +1280,16 @@
       }
       const wireCount = items.filter(i => i.tabCategory === 'wire slings').length;
       const webbingCount = items.filter(i => i.tabCategory === 'webbing slings').length;
+      const rawStatus = hasRawFileSaved ? 'Yes (Saved in IndexedDB)' : 'No';
 
       loadedSummaryText.innerHTML = `
         <ul style="padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.35rem; color: var(--text-main);">
-          <li><b>File Name:</b> ${fileName || 'Loaded Workbook'}</li>
+          <li><b>File Name:</b> ${fileName || loadedFileName || 'Loaded Workbook'}</li>
           <li><b>Wire slings:</b> ${wireCount} items</li>
           <li><b>Webbing slings:</b> ${webbingCount} items</li>
           <li><b>Total Loaded:</b> ${items.length} items</li>
+          <li><b>Marked Items:</b> ${markedItems.length} items</li>
+          <li><b>Storage Engine:</b> ${storageEngine} (${rawStatus ? 'Raw Excel cached: ' + rawStatus : ''})</li>
         </ul>
       `;
     }
@@ -1022,24 +1338,25 @@
       fileInput.value = '';
     });
 
-    clearDataBtn.addEventListener('click', () => {
-      if (items.length === 0) {
+    clearDataBtn.addEventListener('click', async () => {
+      if (items.length === 0 && markedItems.length === 0) {
         alert('No loaded data to clear.');
         return;
       }
-      if (confirm('Are you sure you want to clear all loaded inventory and marked items?')) {
+      if (confirm('Are you sure you want to clear all loaded inventory and marked items from device storage?')) {
         items = [];
         markedItems = [];
+        loadedFileName = '';
+        hasRawFileSaved = false;
         inventoryRenderLimit = BATCH_SIZE;
         markedRenderLimit = BATCH_SIZE;
-        localStorage.removeItem('rigging_excel_items');
-        localStorage.removeItem('rigging_excel_filename');
-        localStorage.removeItem('rigging_marked_keys');
+        await idbClearAll();
         updateMarkedBadge();
         updateSummaryBox(null);
+        updateStorageStatusText();
         filterData(true);
         renderMarkedTab(true);
-        showStatusBanner('All loaded rigging inventory data has been cleared.');
+        showStatusBanner('All loaded rigging inventory data and marked items have been cleared.');
       }
     });
 
@@ -1689,11 +2006,11 @@
       }
 
       const textTable = generateFormattedTextTable().replace(/\*/g, '');
-      navigator.clipboard.writeText(textTable).then(() => {
-        alert("Cleanly formatted table text copied to clipboard!");
-      }).catch(() => {
-        alert("Failed to copy text.");
-      });
+      copyTextToClipboard(
+        textTable,
+        'Cleanly formatted table text copied to clipboard!',
+        'Failed to copy text.'
+      );
     });
 
     function applyWorkbookBuffer(arrayBuffer, fileName) {
@@ -1720,20 +2037,29 @@
 
       items = parsed;
       markedItems = [];
+      loadedFileName = fileName;
       inventoryRenderLimit = BATCH_SIZE;
       markedRenderLimit = BATCH_SIZE;
 
-      try {
-        localStorage.setItem('rigging_excel_items', JSON.stringify(items));
-        localStorage.setItem('rigging_excel_filename', fileName);
-        localStorage.removeItem('rigging_marked_keys');
-      } catch (err) {}
+      // Persist parsed items, filename, reset markedItems, and store raw Excel ArrayBuffer in IndexedDB
+      const rawCopy = arrayBuffer.slice(0);
+      Promise.all([
+        idbSet('items', items),
+        idbSet('fileName', fileName),
+        idbSet('markedItems', []),
+        idbSet('rawFile', rawCopy)
+      ]).then(([, , , rawSaved]) => {
+        hasRawFileSaved = Boolean(rawSaved);
+        updateSummaryBox(fileName);
+        updateStorageStatusText();
+      });
 
       updateMarkedBadge();
       updateSummaryBox(fileName);
+      updateStorageStatusText();
       switchTab(1);
       showStatusBanner(
-        `Successfully loaded <strong>${fileName}</strong> — Tabs: <strong>${importedSheetNames.join(', ')}</strong> (${items.length} items)`
+        `Successfully loaded & saved <strong>${fileName}</strong> in ${storageEngine} — Tabs: <strong>${importedSheetNames.join(', ')}</strong> (${items.length} items)`
       );
       return true;
     }
@@ -1757,7 +2083,7 @@
       return cleaned.length >= 10 ? cleaned : '';
     }
 
-    // CORS-free JSONP loader using Google Visualization API (works for "Anyone with the link" Google Sheets, even from file://)
+    // CORS-free JSONP loader using Google Visualization API
     function loadGvizSheetJsonp(fileId, sheetName, headersParam) {
       return new Promise((resolve, reject) => {
         const cbName = '__gvizCb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
@@ -1817,7 +2143,6 @@
     function gvizTableToAoa(table) {
       const cols = table.cols || [];
       const rows = (table.rows || []).map(r => (r.c || []).map(formatGvizCell));
-      // Combine cols[].label with rows so headers inferred by GViz are never lost
       const labelRow = cols.map(c => (c && c.label ? String(c.label).trim() : ''));
       const nonEmptyLabels = labelRow.filter(Boolean).length;
       if (nonEmptyLabels > 0) {
@@ -1846,7 +2171,6 @@
             const table = await loadGvizSheetJsonp(fileId, name, 1);
             const aoa = gvizTableToAoa(table);
             if (!aoa || aoa.length === 0) continue;
-            // GViz silently falls back to the 1st tab when a tab name doesn't match; skip exact duplicates
             const sig = tableSignature(aoa);
             if (seenSigs.has(sig)) continue;
             seenSigs.add(sig);
@@ -1861,7 +2185,6 @@
       }
 
       if (loadedTabs === 0) {
-        // Fallback: try reading the active/first tab directly (in case tab names differ)
         const table = await loadGvizSheetJsonp(fileId, '', 1);
         const aoa = gvizTableToAoa(table);
         if (aoa && aoa.length > 0) {
@@ -1918,7 +2241,6 @@
         `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`
       ];
 
-      // 1st choice: download the real .xlsx bytes directly into the app
       for (const url of exportUrls) {
         try {
           const resp = await fetch(url);
@@ -1930,8 +2252,6 @@
         } catch (_) {}
       }
 
-      // Google blocks cross-origin fetch() of raw .xlsx files via CORS.
-      // Rather than loading partial/broken rows via GViz, open the real .xlsx download directly.
       window.open(directUrl, '_blank', 'noopener');
       throw new Error(
         'Browser security (CORS) prevents auto-reading the downloaded file from Google Drive. ' +
@@ -1982,6 +2302,273 @@
           e.preventDefault();
           executeSharedSheetLoad();
         }
+      });
+    }
+
+    // =========================================================================
+    // PWA Service Worker Companion Code Copy & Safe Registration
+    // =========================================================================
+    // Self-Contained Offline Caching (No external sw.js required)
+    // =========================================================================
+    const INLINE_SW_CODE = `const CACHE_NAME = '${OFFLINE_CACHE_NAME}';
+const CORE_ASSETS = [
+  '${XLSX_CDN_URL}',
+  '${APP_ICON_URL}'
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) => Promise.allSettled(CORE_ASSETS.map((u) => cache.add(u))))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      if (cached) return cached;
+      return fetch(event.request).then((resp) => {
+        if (resp && resp.status === 200) {
+          const clone = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+        }
+        return resp;
+      }).catch(() => cached);
+    })
+  );
+});`;
+
+    function updateXlsxStatusUI() {
+      if (!pwaXlsxText) return;
+      pwaXlsxText.textContent = xlsxSourceStatus;
+    }
+
+    async function updateCacheApiStatusUI() {
+      if (!pwaCacheApiText) return;
+      if (!('caches' in window)) {
+        pwaCacheApiText.textContent = 'ℹ️ Not supported in this context (IndexedDB fallback active)';
+        return;
+      }
+      try {
+        const cache = await caches.open(OFFLINE_CACHE_NAME);
+        const keys = await cache.keys();
+        const cachedXlsx = await idbGet('cached_xlsx_script');
+        const idbNote = cachedXlsx ? ' + XLSX in IndexedDB' : '';
+        pwaCacheApiText.textContent = keys.length > 0
+          ? `✅ Ready (${keys.length} cached asset${keys.length === 1 ? '' : 's'}${idbNote})`
+          : `⚠️ Empty yet${idbNote} — click Refresh to pre-cache`;
+      } catch (err) {
+        pwaCacheApiText.textContent = 'ℹ️ Unavailable in this context (IndexedDB fallback active)';
+      }
+    }
+
+    /**
+     * Loads SheetJS from IndexedDB (`cached_xlsx_script`) if the CDN script failed to load.
+     */
+    async function ensureXlsxLoadedOffline() {
+      if (typeof XLSX !== 'undefined') {
+        xlsxSourceStatus = '✅ Ready (CDN)';
+        updateXlsxStatusUI();
+        // Keep an offline copy of the SheetJS bundle inside IndexedDB when online
+        if (navigator.onLine) {
+          const existing = await idbGet('cached_xlsx_script');
+          if (!existing) {
+            fetchAndStoreXlsxInIdb(false);
+          }
+        }
+        return true;
+      }
+
+      // CDN unavailable — attempt to hydrate XLSX from IndexedDB
+      const cachedScript = await idbGet('cached_xlsx_script');
+      if (cachedScript && typeof cachedScript === 'string' && cachedScript.length > 1000) {
+        try {
+          const scriptEl = document.createElement('script');
+          scriptEl.type = 'text/javascript';
+          scriptEl.textContent = cachedScript;
+          document.head.appendChild(scriptEl);
+          if (typeof XLSX !== 'undefined') {
+            xlsxSourceStatus = '✅ Ready (Cached Offline in IndexedDB)';
+            updateXlsxStatusUI();
+            return true;
+          }
+        } catch (err) {
+          console.warn('Failed to execute cached XLSX script from IndexedDB:', err);
+        }
+      }
+
+      xlsxSourceStatus = '❌ Unavailable (Connect once online to cache SheetJS)';
+      updateXlsxStatusUI();
+      return false;
+    }
+
+    async function fetchAndStoreXlsxInIdb(forceRefresh = false) {
+      try {
+        if (!forceRefresh) {
+          const existing = await idbGet('cached_xlsx_script');
+          if (existing && typeof existing === 'string' && existing.length > 1000) {
+            return true;
+          }
+        }
+        const resp = await fetch(XLSX_CDN_URL, { cache: forceRefresh ? 'reload' : 'default' });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const scriptText = await resp.text();
+        if (scriptText && scriptText.length > 1000) {
+          await idbSet('cached_xlsx_script', scriptText);
+          return true;
+        }
+      } catch (err) {
+        console.warn('Could not cache XLSX script in IndexedDB:', err);
+      }
+      return false;
+    }
+
+    /**
+     * Directly caches core assets via the Cache API and stores XLSX bundle in IndexedDB.
+     */
+    async function preCacheAssetsForOffline(showToast = false) {
+      let cachedCount = 0;
+
+      if ('caches' in window && navigator.onLine) {
+        try {
+          const cache = await caches.open(OFFLINE_CACHE_NAME);
+          const urlsToCache = [XLSX_CDN_URL, APP_ICON_URL];
+          if (location.protocol.startsWith('http')) {
+            urlsToCache.unshift(location.href);
+          }
+
+          await Promise.allSettled(
+            urlsToCache.map(async (url) => {
+              try {
+                const req = new Request(url, { mode: url.startsWith(location.origin) ? 'same-origin' : 'cors' });
+                const resp = await fetch(req);
+                if (resp && (resp.ok || resp.type === 'opaque')) {
+                  await cache.put(url, resp);
+                  cachedCount++;
+                }
+              } catch (_) {
+                // Retry opaque no-cors for cross-origin icons if CORS fails
+                try {
+                  const opaqueResp = await fetch(url, { mode: 'no-cors' });
+                  if (opaqueResp) {
+                    await cache.put(url, opaqueResp);
+                    cachedCount++;
+                  }
+                } catch (__) {}
+              }
+            })
+          );
+        } catch (err) {
+          console.warn('Cache API pre-cache warning:', err);
+        }
+      }
+
+      const xlsxSaved = navigator.onLine ? await fetchAndStoreXlsxInIdb(showToast) : Boolean(await idbGet('cached_xlsx_script'));
+      if (typeof XLSX !== 'undefined') {
+        xlsxSourceStatus = xlsxSaved
+          ? (navigator.onLine ? '✅ Ready (CDN + Cached in IndexedDB)' : '✅ Ready (Cached Offline in IndexedDB)')
+          : '✅ Ready (CDN)';
+      }
+      updateXlsxStatusUI();
+      await updateCacheApiStatusUI();
+
+      if (showToast) {
+        if (!navigator.onLine) {
+          showStatusBanner('You are offline — showing currently cached offline assets.');
+        } else {
+          showStatusBanner(
+            `Offline cache refreshed (${cachedCount} asset${cachedCount === 1 ? '' : 's'} cached${xlsxSaved ? ', XLSX engine saved in IndexedDB' : ''}).`
+          );
+        }
+      }
+    }
+
+    /**
+     * Best-effort registration of an inline Blob Service Worker (no external sw.js needed).
+     * Gracefully falls back to Cache API + IndexedDB if the browser restricts blob: SW URLs.
+     */
+    function registerInlineBlobServiceWorker() {
+      if (!('serviceWorker' in navigator)) {
+        swStatusMessage = 'ℹ️ Not supported — Cache API + IndexedDB keep offline mode active';
+        if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+        return;
+      }
+
+      if (!location.protocol.startsWith('http')) {
+        swStatusMessage = 'ℹ️ Not available on ' + location.protocol + ' (IndexedDB + cached XLSX keep offline mode active)';
+        if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+        return;
+      }
+
+      try {
+        const blob = new Blob([INLINE_SW_CODE], { type: 'application/javascript' });
+        const swUrl = URL.createObjectURL(blob);
+        navigator.serviceWorker.register(swUrl)
+          .then((reg) => {
+            swStatusMessage = '✅ Active (Inline Blob SW registered)';
+            if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+            URL.revokeObjectURL(swUrl);
+          })
+          .catch(() => {
+            URL.revokeObjectURL(swUrl);
+            swStatusMessage = 'ℹ️ Not available in this context (Cache API + IndexedDB keep offline mode active)';
+            if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+          });
+      } catch (_) {
+        swStatusMessage = 'ℹ️ Not available in this context (Cache API + IndexedDB keep offline mode active)';
+        if (pwaSwText) pwaSwText.textContent = swStatusMessage;
+      }
+    }
+
+    if (refreshOfflineCacheBtn) {
+      refreshOfflineCacheBtn.addEventListener('click', async () => {
+        const origText = refreshOfflineCacheBtn.innerHTML;
+        refreshOfflineCacheBtn.innerHTML = '⏳ Caching...';
+        refreshOfflineCacheBtn.disabled = true;
+        try {
+          await preCacheAssetsForOffline(true);
+        } finally {
+          refreshOfflineCacheBtn.innerHTML = origText;
+          refreshOfflineCacheBtn.disabled = false;
+        }
+      });
+    }
+
+    if (clearOfflineCacheBtn) {
+      clearOfflineCacheBtn.addEventListener('click', async () => {
+        if (!confirm('Clear cached offline assets and the stored SheetJS copy? Your loaded inventory and marked items will NOT be deleted.')) {
+          return;
+        }
+        try {
+          if ('caches' in window) {
+            await caches.delete(OFFLINE_CACHE_NAME);
+          }
+          const db = await openRiggingDB();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            tx.objectStore(STORE_NAME).delete('cached_xlsx_script');
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        } catch (err) {
+          console.warn('Error clearing offline cache:', err);
+        }
+        await updateCacheApiStatusUI();
+        if (typeof XLSX !== 'undefined') {
+          xlsxSourceStatus = '✅ Ready (CDN — not cached offline)';
+          updateXlsxStatusUI();
+        }
+        showStatusBanner('Offline cache cleared. Your loaded inventory and marked items are untouched.');
       });
     }
   </script>
